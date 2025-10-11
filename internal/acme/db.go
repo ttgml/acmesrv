@@ -1,0 +1,249 @@
+package acme
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	_ "github.com/mattn/go-sqlite3"
+)
+
+// Database 封装SQLite3数据库操作
+type Database struct {
+	DB *sql.DB
+}
+
+// NewDatabase 创建并初始化数据库连接
+func NewDatabase(dbPath string) (*Database, error) {
+	var db *sql.DB
+	var err error
+
+	// 如果提供了数据库路径，则使用文件数据库；否则使用内存数据库
+	if dbPath != "" {
+		// 连接到文件数据库
+		db, err = sql.Open("sqlite3", dbPath)
+	} else {
+		// 使用内存数据库
+		db, err = sql.Open("sqlite3", ":memory:")
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to open database: %v", err)
+	}
+
+	// 验证数据库连接
+	if err := db.Ping(); err != nil {
+		return nil, fmt.Errorf("failed to ping database: %v", err)
+	}
+
+	// 初始化数据库表
+	database := &Database{DB: db}
+	if err := database.initTables(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("failed to initialize tables: %v", err)
+	}
+
+	return database, nil
+}
+
+// initTables 初始化数据库表结构
+func (db *Database) initTables() error {
+	// 创建accounts表
+	accountsTable := `
+	CREATE TABLE IF NOT EXISTS accounts (
+		id TEXT PRIMARY KEY,
+		key BLOB NOT NULL,
+		contact TEXT,
+		status TEXT NOT NULL,
+		created_at TEXT NOT NULL
+	);
+	`
+
+	// 创建orders表
+	ordersTable := `
+	CREATE TABLE IF NOT EXISTS orders (
+		id TEXT PRIMARY KEY,
+		account_id TEXT NOT NULL,
+		status TEXT NOT NULL,
+		identifiers TEXT NOT NULL,
+		not_before TEXT,
+		not_after TEXT,
+		cert_url TEXT,
+		FOREIGN KEY (account_id) REFERENCES accounts(id)
+	);
+	`
+
+	// 创建challenges表
+	challengesTable := `
+	CREATE TABLE IF NOT EXISTS challenges (
+		id TEXT PRIMARY KEY,
+		order_id TEXT NOT NULL,
+		type TEXT NOT NULL,
+		token TEXT NOT NULL,
+		status TEXT NOT NULL,
+		validated_at TEXT,
+		FOREIGN KEY (order_id) REFERENCES orders(id)
+	);
+	`
+
+	// 执行表创建语句
+	if _, err := db.DB.Exec(accountsTable); err != nil {
+		return fmt.Errorf("failed to create accounts table: %v", err)
+	}
+
+	if _, err := db.DB.Exec(ordersTable); err != nil {
+		return fmt.Errorf("failed to create orders table: %v", err)
+	}
+
+	if _, err := db.DB.Exec(challengesTable); err != nil {
+		return fmt.Errorf("failed to create challenges table: %v", err)
+	}
+
+	return nil
+}
+
+// SaveAccount 保存账户到数据库
+func (db *Database) SaveAccount(account *Account) error {
+	// 将contact数组转换为JSON字符串
+	contactJSON, err := json.Marshal(account.Contact)
+	if err != nil {
+		return fmt.Errorf("failed to marshal contact: %v", err)
+	}
+
+	// 插入或更新账户
+	sql := `
+	INSERT INTO accounts (id, key, contact, status, created_at)
+	VALUES (?, ?, ?, ?, ?)
+	ON CONFLICT(id) DO UPDATE SET
+	key = excluded.key,
+	contact = excluded.contact,
+	status = excluded.status
+	`
+
+	_, err = db.DB.Exec(sql, account.ID, account.Key, contactJSON, account.Status, account.CreatedAt)
+	if err != nil {
+		return fmt.Errorf("failed to save account: %v", err)
+	}
+
+	return nil
+}
+
+// GetAccountByID 从数据库获取账户
+func (db *Database) GetAccountByID(id string) (*Account, error) {
+	row := db.DB.QueryRow("SELECT id, key, contact, status, created_at FROM accounts WHERE id = ?", id)
+
+	account := &Account{}
+	var contactJSON string
+
+	if err := row.Scan(&account.ID, &account.Key, &contactJSON, &account.Status, &account.CreatedAt); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, errors.New("account not found")
+		}
+		return nil, fmt.Errorf("failed to get account: %v", err)
+	}
+
+	// 解析contact JSON字符串
+	if err := json.Unmarshal([]byte(contactJSON), &account.Contact); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal contact: %v", err)
+	}
+
+	return account, nil
+}
+
+// SaveOrder 保存订单到数据库
+func (db *Database) SaveOrder(order *Order) error {
+	// 将identifiers数组转换为JSON字符串
+	identifiersJSON, err := json.Marshal(order.Identifiers)
+	if err != nil {
+		return fmt.Errorf("failed to marshal identifiers: %v", err)
+	}
+
+	// 插入或更新订单
+	sql := `
+	INSERT INTO orders (id, account_id, status, identifiers, not_before, not_after, cert_url)
+	VALUES (?, ?, ?, ?, ?, ?, ?)
+	ON CONFLICT(id) DO UPDATE SET
+	account_id = excluded.account_id,
+	status = excluded.status,
+	identifiers = excluded.identifiers,
+	not_before = excluded.not_before,
+	not_after = excluded.not_after,
+	cert_url = excluded.cert_url
+	`
+
+	_, err = db.DB.Exec(sql, order.ID, order.AccountID, order.Status, identifiersJSON, order.NotBefore, order.NotAfter, order.CertURL)
+	if err != nil {
+		return fmt.Errorf("failed to save order: %v", err)
+	}
+
+	return nil
+}
+
+// GetOrderByID 从数据库获取订单
+func (db *Database) GetOrderByID(id string) (*Order, error) {
+	row := db.DB.QueryRow("SELECT id, account_id, status, identifiers, not_before, not_after, cert_url FROM orders WHERE id = ?", id)
+
+	order := &Order{}
+	var identifiersJSON string
+
+	if err := row.Scan(&order.ID, &order.AccountID, &order.Status, &identifiersJSON, &order.NotBefore, &order.NotAfter, &order.CertURL); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed to get order: %v", err)
+	}
+
+	// 解析identifiers JSON字符串
+	if err := json.Unmarshal([]byte(identifiersJSON), &order.Identifiers); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal identifiers: %v", err)
+	}
+
+	return order, nil
+}
+
+// SaveChallenge 保存挑战到数据库
+func (db *Database) SaveChallenge(challenge *Challenge) error {
+	// 插入或更新挑战
+	sql := `
+	INSERT INTO challenges (id, order_id, type, token, status, validated_at)
+	VALUES (?, ?, ?, ?, ?, ?)
+	ON CONFLICT(id) DO UPDATE SET
+	order_id = excluded.order_id,
+	type = excluded.type,
+	token = excluded.token,
+	status = excluded.status,
+	validated_at = excluded.validated_at
+	`
+
+	_, err := db.DB.Exec(sql, challenge.ID, challenge.OrderID, challenge.Type, challenge.Token, challenge.Status, challenge.ValidatedAt)
+	if err != nil {
+		return fmt.Errorf("failed to save challenge: %v", err)
+	}
+
+	return nil
+}
+
+// GetChallengeByID 从数据库获取挑战
+func (db *Database) GetChallengeByID(id string) (*Challenge, error) {
+	row := db.DB.QueryRow("SELECT id, order_id, type, token, status, validated_at FROM challenges WHERE id = ?", id)
+
+	challenge := &Challenge{}
+
+	if err := row.Scan(&challenge.ID, &challenge.OrderID, &challenge.Type, &challenge.Token, &challenge.Status, &challenge.ValidatedAt); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed to get challenge: %v", err)
+	}
+
+	return challenge, nil
+}
+
+// Close 关闭数据库连接
+func (db *Database) Close() error {
+	if db.DB != nil {
+		return db.DB.Close()
+	}
+	return nil
+}
