@@ -14,8 +14,6 @@ import (
 	"math/big"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"sort"
 	"sync"
 	"time"
@@ -62,7 +60,6 @@ type Challenge struct {
 // Service represents the ACME service
 type Service struct {
 	ca              *CA
-	certDir         string
 	skipHTTP01      bool
 	skipDNS01       bool
 	db              *Database
@@ -72,10 +69,9 @@ type Service struct {
 }
 
 // NewService creates a new ACME service
-func NewService(ca *CA, certDir string, skipHTTP01, skipDNS01 bool, db *Database) *Service {
+func NewService(ca *CA, skipHTTP01, skipDNS01 bool, db *Database) *Service {
 	return &Service{
 		ca:              ca,
-		certDir:         certDir,
 		skipHTTP01:      skipHTTP01,
 		skipDNS01:       skipDNS01,
 		db:              db,
@@ -578,31 +574,31 @@ func (s *Service) FinalizeOrder(orderID string, csr []byte) (string, error) {
 		return "", err
 	}
 
-	// Save certificate to file
-	certFile := filepath.Join(s.certDir, fmt.Sprintf("%s.crt", orderID))
-	if err := os.WriteFile(certFile, certPEM, 0644); err != nil {
-		return "", errors.New("failed to save certificate: " + err.Error())
+	// Save certificate to database
+	certificate := &Certificate{
+		ID:             orderID, // Use order ID as certificate ID
+		OrderID:        orderID,
+		CertificatePEM: certPEM,
+		CreatedAt:      time.Now(),
+	}
+
+	if err := s.db.SaveCertificate(certificate); err != nil {
+		return "", fmt.Errorf("failed to save certificate to database: %v", err)
 	}
 
 	// Update order status to valid
 	order.Status = "valid"
-	// 注意：这里应该使用相对路径，完整的URL会在订单响应处理中构造
-	order.CertURL = orderID
+	order.CertURL = orderID // Use order ID as certificate reference
 
 	// Update order in database
 	if err := s.db.SaveOrder(order); err != nil {
 		return "", fmt.Errorf("failed to update order in database: %v", err)
 	}
 
-	return certFile, nil
+	return orderID, nil
 }
 
 // Helper functions
-
-// GetCertDir returns the certificate directory
-func (s *Service) GetCertDir() string {
-	return s.certDir
-}
 
 // GetOrderByID returns an order by its ID
 func (s *Service) GetOrderByID(id string) (*Order, error) {
@@ -615,6 +611,19 @@ func (s *Service) GetOrderByID(id string) (*Order, error) {
 		return nil, errors.New("order not found")
 	}
 	return order, nil
+}
+
+// GetCertificateByID returns a certificate by its ID
+func (s *Service) GetCertificateByID(id string) (*Certificate, error) {
+	// Get certificate from database
+	cert, err := s.db.GetCertificateByID(id)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get certificate: %v", err)
+	}
+	if cert == nil {
+		return nil, errors.New("certificate not found")
+	}
+	return cert, nil
 }
 
 // GetAccountByID returns an account by ID

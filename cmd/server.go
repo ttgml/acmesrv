@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"os"
-	"path/filepath"
 
 	"acmesrv/internal/acme"
 	"acmesrv/internal/server"
@@ -28,23 +26,6 @@ and issues certificates using the specified CA certificate and private key.`,
 			log.Fatal("CA private key path is required")
 		}
 
-		// Get absolute path to certificate directory
-		absCertDir := certDir
-		if certDir == "" {
-			absCertDir = "./certs"
-		} else {
-			var err error
-			absCertDir, err = filepath.Abs(certDir)
-			if err != nil {
-				log.Printf("Warning: Failed to get absolute path for certificate directory: %v, using relative path: %s\n", err, certDir)
-			}
-		}
-
-		// Create certificate directory if it doesn't exist
-		if err := os.MkdirAll(absCertDir, 0755); err != nil {
-			log.Fatalf("Failed to create certificate directory: %v", err)
-		}
-
 		// Initialize CA
 		ca, err := acme.NewCA(caCertPath, caKeyPath)
 		if err != nil {
@@ -64,7 +45,7 @@ and issues certificates using the specified CA certificate and private key.`,
 		log.Printf("Using database: %s\n", dbPath)
 
 		// Initialize ACME service
-		acmeService := acme.NewService(ca, absCertDir, skipHTTP01, skipDNS01, db)
+		acmeService := acme.NewService(ca, skipHTTP01, skipDNS01, db)
 
 		// Initialize HTTP server
 	handler := server.NewHandler(acmeService, debug)
@@ -78,7 +59,7 @@ and issues certificates using the specified CA certificate and private key.`,
 		addr := fmt.Sprintf("%s:%d", host, port)
 		log.Printf("Starting ACME server on %s\n", addr)
 		log.Printf("Using CA certificate: %s\n", caCertPath)
-		log.Printf("Storing certificates in: %s\n", absCertDir)
+		log.Printf("Storing certificates in database: %s\n", dbPath)
 		if skipHTTP01 {
 			log.Printf("HTTP-01 validation is skipped\n")
 		}

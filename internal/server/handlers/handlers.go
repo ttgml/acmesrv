@@ -14,6 +14,7 @@ type Service interface {
 	GetAccountByJWK(jwk map[string]interface{}) (*acme.Account, bool)
 	GetAccountByID(id string) (*acme.Account, error)
 	GetOrderByID(id string) (*acme.Order, error)
+	GetCertificateByID(id string) (*acme.Certificate, error)
 	NewAccount(jwk map[string]interface{}, contact []string, termsAgreed bool) (*acme.Account, error)
 	UpdateAccount(id string, updates map[string]interface{}) (*acme.Account, error)
 	GenerateAccountID(jwk map[string]interface{}) (string, error)
@@ -22,7 +23,6 @@ type Service interface {
 	ValidateChallenge(challengeID string) (*acme.Challenge, error)
 	GetChallengesByOrderID(orderID string) ([]*acme.Challenge, error)
 	FinalizeOrder(orderID string, csrData []byte) (string, error)
-	GetCertDir() string
 }
 
 // HandlerGroup represents a group of ACME handlers

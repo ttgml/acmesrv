@@ -12,7 +12,6 @@ var (
 	caKeyPath  string
 	host       string
 	port       int
-	certDir    string
 	skipHTTP01 bool
 	skipDNS01  bool
 	dbPath     string
@@ -54,7 +53,6 @@ func init() {
 	// Optional flags
 	rootCmd.PersistentFlags().StringVar(&host, "host", "0.0.0.0", "Host to listen on")
 	rootCmd.PersistentFlags().IntVar(&port, "port", 8080, "Port to listen on")
-	rootCmd.PersistentFlags().StringVar(&certDir, "cert-dir", "./certs", "Directory to store generated certificates")
 	rootCmd.PersistentFlags().BoolVar(&skipHTTP01, "skip-http01", false, "Skip HTTP-01 validation")
 	rootCmd.PersistentFlags().BoolVar(&skipDNS01, "skip-dns01", false, "Skip DNS-01 validation")
 	rootCmd.PersistentFlags().StringVar(&dbPath, "db-path", "./acme.db", "Path to SQLite3 database file. Default is ./acme.db.")
@@ -69,7 +67,6 @@ func init() {
 	viper.BindPFlag("key", rootCmd.PersistentFlags().Lookup("key"))
 	viper.BindPFlag("host", rootCmd.PersistentFlags().Lookup("host"))
 	viper.BindPFlag("port", rootCmd.PersistentFlags().Lookup("port"))
-	viper.BindPFlag("certDir", rootCmd.PersistentFlags().Lookup("cert-dir"))
 	viper.BindPFlag("skipHTTP01", rootCmd.PersistentFlags().Lookup("skip-http01"))
 	viper.BindPFlag("skipDNS01", rootCmd.PersistentFlags().Lookup("skip-dns01"))
 	viper.BindPFlag("dbPath", rootCmd.PersistentFlags().Lookup("db-path"))

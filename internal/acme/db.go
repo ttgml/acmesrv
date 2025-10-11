@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	_ "github.com/mattn/go-sqlite3"
 )
@@ -87,6 +88,18 @@ func (db *Database) initTables() error {
 	);
 	`
 
+	// 创建certificates表 - 存储签发的证书
+	certificatesTable := `
+	CREATE TABLE IF NOT EXISTS certificates (
+		id TEXT PRIMARY KEY,
+		order_id TEXT NOT NULL,
+		certificate_pem BLOB NOT NULL,
+		private_key_pem BLOB,
+		created_at TEXT NOT NULL,
+		FOREIGN KEY (order_id) REFERENCES orders(id)
+	);
+	`
+
 	// 执行表创建语句
 	if _, err := db.DB.Exec(accountsTable); err != nil {
 		return fmt.Errorf("failed to create accounts table: %v", err)
@@ -100,7 +113,86 @@ func (db *Database) initTables() error {
 		return fmt.Errorf("failed to create challenges table: %v", err)
 	}
 
+	if _, err := db.DB.Exec(certificatesTable); err != nil {
+		return fmt.Errorf("failed to create certificates table: %v", err)
+	}
+
 	return nil
+}
+
+// Certificate represents a stored certificate
+type Certificate struct {
+	ID             string    `json:"id"`
+	OrderID        string    `json:"order_id"`
+	CertificatePEM []byte    `json:"certificate_pem"`
+	PrivateKeyPEM  []byte    `json:"private_key_pem,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+// SaveCertificate saves a certificate to the database
+func (db *Database) SaveCertificate(cert *Certificate) error {
+	sql := `
+	INSERT INTO certificates (id, order_id, certificate_pem, private_key_pem, created_at)
+	VALUES (?, ?, ?, ?, ?)
+	ON CONFLICT(id) DO UPDATE SET
+	certificate_pem = excluded.certificate_pem,
+	private_key_pem = excluded.private_key_pem
+	`
+
+	_, err := db.DB.Exec(sql, cert.ID, cert.OrderID, cert.CertificatePEM, cert.PrivateKeyPEM, cert.CreatedAt.Format(time.RFC3339))
+	if err != nil {
+		return fmt.Errorf("failed to save certificate: %v", err)
+	}
+
+	return nil
+}
+
+// GetCertificateByID gets a certificate by its ID
+func (db *Database) GetCertificateByID(id string) (*Certificate, error) {
+	row := db.DB.QueryRow("SELECT id, order_id, certificate_pem, private_key_pem, created_at FROM certificates WHERE id = ?", id)
+
+	cert := &Certificate{}
+	var createdAt string
+
+	if err := row.Scan(&cert.ID, &cert.OrderID, &cert.CertificatePEM, &cert.PrivateKeyPEM, &createdAt); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, errors.New("certificate not found")
+		}
+		return nil, fmt.Errorf("failed to get certificate: %v", err)
+	}
+
+	// Parse created_at timestamp
+	var parseErr error
+	cert.CreatedAt, parseErr = time.Parse(time.RFC3339, createdAt)
+	if parseErr != nil {
+		return nil, fmt.Errorf("failed to parse created_at: %v", parseErr)
+	}
+
+	return cert, nil
+}
+
+// GetCertificateByOrderID gets a certificate by order ID
+func (db *Database) GetCertificateByOrderID(orderID string) (*Certificate, error) {
+	row := db.DB.QueryRow("SELECT id, order_id, certificate_pem, private_key_pem, created_at FROM certificates WHERE order_id = ?", orderID)
+
+	cert := &Certificate{}
+	var createdAt string
+
+	if err := row.Scan(&cert.ID, &cert.OrderID, &cert.CertificatePEM, &cert.PrivateKeyPEM, &createdAt); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, errors.New("certificate not found")
+		}
+		return nil, fmt.Errorf("failed to get certificate: %v", err)
+	}
+
+	// Parse created_at timestamp
+	var parseErr error
+	cert.CreatedAt, parseErr = time.Parse(time.RFC3339, createdAt)
+	if parseErr != nil {
+		return nil, fmt.Errorf("failed to parse created_at: %v", parseErr)
+	}
+
+	return cert, nil
 }
 
 // SaveAccount 保存账户到数据库
