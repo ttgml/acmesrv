@@ -1,9 +1,13 @@
 package handlers
 
 import (
+	"crypto/x509"
+	"encoding/pem"
 	"log"
 	"net/http"
 	"strings"
+
+	"acmesrv/internal/acme"
 )
 
 // HandleCertificate handles the ACME certificate download endpoint
@@ -38,6 +42,22 @@ func (h *HandlerGroup) HandleCertificate(w http.ResponseWriter, r *http.Request)
 			h.HandleError(w, http.StatusInternalServerError, "Failed to retrieve certificate")
 		}
 		return
+	}
+
+	// Check if certificate has been revoked
+	if acmeService, ok := h.Service.(*acme.Service); ok {
+		// Parse certificate to get serial number
+		block, _ := pem.Decode(certificate.CertificatePEM)
+		if block != nil && block.Type == "CERTIFICATE" {
+			cert, err := x509.ParseCertificate(block.Bytes)
+			if err == nil {
+				serialNumber := cert.SerialNumber.String()
+				if acmeService.IsCertificateRevoked(serialNumber) {
+					h.HandleError(w, http.StatusBadRequest, "Certificate has been revoked")
+					return
+				}
+			}
+		}
 	}
 
 	// Generate new nonce

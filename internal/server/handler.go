@@ -41,6 +41,10 @@ func NewHandler(service handlers.Service, debug bool) *Handler {
 	h.mux.HandleFunc("/cert/", h.handlers.HandleCertificate)
 	// ACME authorization endpoints
 	h.mux.HandleFunc("/authz/", h.handlers.HandleAuthz)
+	// ACME certificate revocation endpoint
+	h.mux.HandleFunc("/revoke-cert", h.handlers.HandleRevokeCert)
+	// ACME key change endpoint
+	h.mux.HandleFunc("/key-change", h.handlers.HandleKeyChange)
 	// HTTP-01 challenge validation endpoint
 	h.mux.HandleFunc("/.well-known/acme-challenge/", h.handlers.HandleHTTP01Challenge)
 

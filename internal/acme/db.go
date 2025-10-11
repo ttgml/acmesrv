@@ -201,6 +201,38 @@ func (db *Database) GetCertificateByOrderID(orderID string) (*Certificate, error
 	return cert, nil
 }
 
+// GetOrdersByAccountID gets all orders for an account
+func (db *Database) GetOrdersByAccountID(accountID string) ([]*Order, error) {
+	rows, err := db.DB.Query("SELECT id, account_id, status, identifiers, not_before, not_after, cert_url FROM orders WHERE account_id = ?", accountID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query orders: %v", err)
+	}
+	defer rows.Close()
+
+	var orders []*Order
+	for rows.Next() {
+		order := &Order{}
+		var identifiersJSON string
+		
+		if err := rows.Scan(&order.ID, &order.AccountID, &order.Status, &identifiersJSON, &order.NotBefore, &order.NotAfter, &order.CertURL); err != nil {
+			return nil, fmt.Errorf("failed to scan order row: %v", err)
+		}
+
+		// Parse identifiers JSON
+		if err := json.Unmarshal([]byte(identifiersJSON), &order.Identifiers); err != nil {
+			return nil, fmt.Errorf("failed to parse identifiers: %v", err)
+		}
+
+		orders = append(orders, order)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating orders: %v", err)
+	}
+
+	return orders, nil
+}
+
 // SaveAccount 保存账户到数据库
 func (db *Database) SaveAccount(account *Account) error {
 	// 将contact数组转换为JSON字符串

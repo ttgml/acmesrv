@@ -17,12 +17,14 @@ type Service interface {
 	GetCertificateByID(id string) (*acme.Certificate, error)
 	NewAccount(jwk map[string]interface{}, contact []string, termsAgreed bool) (*acme.Account, error)
 	UpdateAccount(id string, updates map[string]interface{}) (*acme.Account, error)
+	UpdateAccountKey(accountID string, newJWK map[string]interface{}) error
 	GenerateAccountID(jwk map[string]interface{}) (string, error)
 	NewOrder(accountID string, identifiers []acme.Identifier, notBefore, notAfter string) (*acme.Order, error)
 	CreateChallenge(orderID, challengeType string) (*acme.Challenge, error)
 	ValidateChallenge(challengeID string) (*acme.Challenge, error)
 	GetChallengesByOrderID(orderID string) ([]*acme.Challenge, error)
 	FinalizeOrder(orderID string, csrData []byte) (string, error)
+	RevokeCertificate(accountID string, certData []byte, reason int) error
 }
 
 // HandlerGroup represents a group of ACME handlers

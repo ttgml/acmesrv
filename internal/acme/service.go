@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -66,6 +67,8 @@ type Service struct {
 	nonces          map[string]time.Time // Store nonces with expiration time
 	nonceMutex      sync.RWMutex        // Mutex for nonce map access
 	certValidityDays int                 // Certificate validity period in days
+	revokedCerts    map[string]time.Time  // Store revoked certificate serial numbers
+	revokeMutex     sync.RWMutex        // Mutex for revoked certs map access
 }
 
 // NewService creates a new ACME service
@@ -77,6 +80,7 @@ func NewService(ca *CA, skipHTTP01, skipDNS01 bool, db *Database) *Service {
 		db:              db,
 		nonces:          make(map[string]time.Time),
 		certValidityDays: 90, // Default to 90 days
+		revokedCerts:    make(map[string]time.Time),
 	}
 }
 
@@ -694,6 +698,49 @@ func (s *Service) UpdateAccount(id string, updates map[string]interface{}) (*Acc
 	return account, nil
 }
 
+// UpdateAccountKey updates the account key for an existing ACME account
+// This implements the keyChange functionality as specified in RFC 8555 Section 7.5
+func (s *Service) UpdateAccountKey(accountID string, newJWK map[string]interface{}) error {
+	// Get account from database
+	account, err := s.db.GetAccountByID(accountID)
+	if err != nil {
+		return errors.New("account not found")
+	}
+
+	// Check if account is valid
+	if account.Status != "valid" {
+		return fmt.Errorf("account is not valid: %s", account.Status)
+	}
+
+	// Generate new account ID based on the new JWK
+	newAccountID, err := s.GenerateAccountID(newJWK)
+	if err != nil {
+		return fmt.Errorf("failed to generate account ID for new key: %v", err)
+	}
+
+	// Check if an account with the new key already exists
+	if _, err := s.db.GetAccountByID(newAccountID); err == nil {
+		return errors.New("account with the new key already exists")
+	}
+
+	// Convert new JWK to JSON bytes
+	newJWKBytes, err := json.Marshal(newJWK)
+	if err != nil {
+		return fmt.Errorf("failed to marshal new JWK: %v", err)
+	}
+
+	// Update account with new key
+	account.Key = newJWKBytes
+	account.ID = newAccountID
+
+	// Update account in database
+	if err := s.db.SaveAccount(account); err != nil {
+		return fmt.Errorf("failed to update account key in database: %v", err)
+	}
+
+	return nil
+}
+
 // GenerateAccountID generates an account ID based on the JWK thumbprint
 // as specified in RFC 7638 (JSON Web Key Thumbprint)
 func (s *Service) GenerateAccountID(jwk map[string]interface{}) (string, error) {
@@ -836,6 +883,133 @@ func generateKeyAuthorization(token string, jwk map[string]interface{}) (string,
 	
 	// Return key authorization: token + "." + thumbprint
 	return token + "." + thumbprint, nil
+}
+
+// RevokeCertificate revokes a certificate based on the provided certificate data or serial number
+func (s *Service) RevokeCertificate(accountID string, certData []byte, reason int) error {
+	// Parse the certificate
+	cert, err := s.parseCertificate(certData)
+	if err != nil {
+		return fmt.Errorf("failed to parse certificate: %v", err)
+	}
+
+	// Get serial number as string
+	serialNumber := cert.SerialNumber.String()
+
+	// Check if certificate is already revoked
+	s.revokeMutex.RLock()
+	if _, exists := s.revokedCerts[serialNumber]; exists {
+		s.revokeMutex.RUnlock()
+		return errors.New("certificate already revoked")
+	}
+	s.revokeMutex.RUnlock()
+
+	// Verify that the account has authority to revoke this certificate
+	if err := s.verifyRevocationAuthority(accountID, cert); err != nil {
+		return fmt.Errorf("unauthorized revocation request: %v", err)
+	}
+
+	// Add certificate to revoked list
+	s.revokeMutex.Lock()
+	s.revokedCerts[serialNumber] = time.Now()
+	s.revokeMutex.Unlock()
+
+	// Log the revocation
+	log.Printf("Certificate revoked: Serial=%s, Reason=%d, Account=%s", serialNumber, reason, accountID)
+
+	return nil
+}
+
+// parseCertificate parses certificate data in PEM or DER format
+func (s *Service) parseCertificate(certData []byte) (*x509.Certificate, error) {
+	// Try PEM format first
+	block, _ := pem.Decode(certData)
+	if block != nil {
+		if block.Type == "CERTIFICATE" {
+			return x509.ParseCertificate(block.Bytes)
+		}
+		return nil, errors.New("invalid PEM block type for certificate")
+	}
+
+	// Try DER format
+	cert, err := x509.ParseCertificate(certData)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse certificate in DER format: %v", err)
+	}
+
+	return cert, nil
+}
+
+// verifyRevocationAuthority verifies that the account has authority to revoke the certificate
+func (s *Service) verifyRevocationAuthority(accountID string, cert *x509.Certificate) error {
+	// Check if the certificate was issued by our CA
+	if cert.Issuer.CommonName != s.ca.Certificate.Subject.CommonName {
+		return errors.New("certificate was not issued by this CA")
+	}
+
+	// Find the order associated with this certificate
+	// We need to search by certificate serial number or other identifying information
+	// For now, we'll check if the account has any orders for the domains in the certificate
+	
+	// Get all orders for this account
+	orders, err := s.db.GetOrdersByAccountID(accountID)
+	if err != nil {
+		return fmt.Errorf("failed to get orders for account: %v", err)
+	}
+
+	// Check if any of the account's orders match the certificate domains
+	certDomains := append(cert.DNSNames, cert.Subject.CommonName)
+	for _, order := range orders {
+		for _, identifier := range order.Identifiers {
+			for _, domain := range certDomains {
+				if identifier.Value == domain {
+					// Found a matching domain in an order for this account
+					return nil
+				}
+			}
+		}
+	}
+
+	return errors.New("account does not have authority to revoke this certificate")
+}
+
+// IsCertificateRevoked checks if a certificate has been revoked
+func (s *Service) IsCertificateRevoked(serialNumber string) bool {
+	s.revokeMutex.RLock()
+	_, revoked := s.revokedCerts[serialNumber]
+	s.revokeMutex.RUnlock()
+	return revoked
+}
+
+// StartCleanupRoutine starts a background routine to clean up expired revocations
+func (s *Service) StartCleanupRoutine() {
+	go func() {
+		ticker := time.NewTicker(24 * time.Hour) // Run daily
+		defer ticker.Stop()
+		
+		for {
+			select {
+			case <-ticker.C:
+				s.CleanupExpiredRevocations()
+				log.Println("Cleaned up expired certificate revocations")
+			}
+		}
+	}()
+}
+
+// CleanupExpiredRevocations removes old revocation entries to prevent memory growth
+func (s *Service) CleanupExpiredRevocations() {
+	s.revokeMutex.Lock()
+	defer s.revokeMutex.Unlock()
+	
+	now := time.Now()
+	cutoff := now.AddDate(0, 0, -30) // Keep revocations for 30 days
+	
+	for serial, revokedAt := range s.revokedCerts {
+		if revokedAt.Before(cutoff) {
+			delete(s.revokedCerts, serial)
+		}
+	}
 }
 
 func generateRandomString(length int) string {

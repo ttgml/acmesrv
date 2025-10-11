@@ -52,6 +52,9 @@ and issues certificates using the specified CA certificate and private key.`,
 
 		// Initialize ACME service
 		acmeService := acme.NewService(ca, skipHTTP01, skipDNS01, db)
+		
+		// Start cleanup routine for expired revocations
+		acmeService.StartCleanupRoutine()
 
 		// Initialize HTTP server
 	handler := server.NewHandler(acmeService, debug)
