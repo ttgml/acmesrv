@@ -96,6 +96,10 @@ func (db *Database) initTables() error {
 		order_id TEXT NOT NULL,
 		certificate_pem BLOB NOT NULL,
 		private_key_pem BLOB,
+		serial_number TEXT NOT NULL,
+		status TEXT NOT NULL DEFAULT 'valid',
+		revoked_at TEXT,
+		revocation_reason INTEGER,
 		created_at TEXT NOT NULL,
 		FOREIGN KEY (order_id) REFERENCES orders(id)
 	);
@@ -128,24 +132,38 @@ func (db *Database) IsNewDatabase() bool {
 
 // Certificate represents a stored certificate
 type Certificate struct {
-	ID             string    `json:"id"`
-	OrderID        string    `json:"order_id"`
-	CertificatePEM []byte    `json:"certificate_pem"`
-	PrivateKeyPEM  []byte    `json:"private_key_pem,omitempty"`
-	CreatedAt      time.Time `json:"created_at"`
+	ID               string    `json:"id"`
+	OrderID          string    `json:"order_id"`
+	CertificatePEM   []byte    `json:"certificate_pem"`
+	PrivateKeyPEM    []byte    `json:"private_key_pem,omitempty"`
+	SerialNumber     string    `json:"serial_number"`
+	Status           string    `json:"status"`
+	RevokedAt        *time.Time `json:"revoked_at,omitempty"`
+	RevocationReason *int      `json:"revocation_reason,omitempty"`
+	CreatedAt        time.Time `json:"created_at"`
 }
 
 // SaveCertificate saves a certificate to the database
 func (db *Database) SaveCertificate(cert *Certificate) error {
 	sql := `
-	INSERT INTO certificates (id, order_id, certificate_pem, private_key_pem, created_at)
-	VALUES (?, ?, ?, ?, ?)
+	INSERT INTO certificates (id, order_id, certificate_pem, private_key_pem, serial_number, status, revoked_at, revocation_reason, created_at)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(id) DO UPDATE SET
 	certificate_pem = excluded.certificate_pem,
-	private_key_pem = excluded.private_key_pem
+	private_key_pem = excluded.private_key_pem,
+	serial_number = excluded.serial_number,
+	status = excluded.status,
+	revoked_at = excluded.revoked_at,
+	revocation_reason = excluded.revocation_reason
 	`
 
-	_, err := db.DB.Exec(sql, cert.ID, cert.OrderID, cert.CertificatePEM, cert.PrivateKeyPEM, cert.CreatedAt.Format(time.RFC3339))
+	var revokedAt *string
+	if cert.RevokedAt != nil {
+		ra := cert.RevokedAt.Format(time.RFC3339)
+		revokedAt = &ra
+	}
+
+	_, err := db.DB.Exec(sql, cert.ID, cert.OrderID, cert.CertificatePEM, cert.PrivateKeyPEM, cert.SerialNumber, cert.Status, revokedAt, cert.RevocationReason, cert.CreatedAt.Format(time.RFC3339))
 	if err != nil {
 		return fmt.Errorf("failed to save certificate: %v", err)
 	}
@@ -155,12 +173,14 @@ func (db *Database) SaveCertificate(cert *Certificate) error {
 
 // GetCertificateByID gets a certificate by its ID
 func (db *Database) GetCertificateByID(id string) (*Certificate, error) {
-	row := db.DB.QueryRow("SELECT id, order_id, certificate_pem, private_key_pem, created_at FROM certificates WHERE id = ?", id)
+	row := db.DB.QueryRow("SELECT id, order_id, certificate_pem, private_key_pem, serial_number, status, revoked_at, revocation_reason, created_at FROM certificates WHERE id = ?", id)
 
 	cert := &Certificate{}
 	var createdAt string
+	var revokedAt sql.NullString
+	var revocationReason sql.NullInt64
 
-	if err := row.Scan(&cert.ID, &cert.OrderID, &cert.CertificatePEM, &cert.PrivateKeyPEM, &createdAt); err != nil {
+	if err := row.Scan(&cert.ID, &cert.OrderID, &cert.CertificatePEM, &cert.PrivateKeyPEM, &cert.SerialNumber, &cert.Status, &revokedAt, &revocationReason, &createdAt); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, errors.New("certificate not found")
 		}
@@ -172,6 +192,21 @@ func (db *Database) GetCertificateByID(id string) (*Certificate, error) {
 	cert.CreatedAt, parseErr = time.Parse(time.RFC3339, createdAt)
 	if parseErr != nil {
 		return nil, fmt.Errorf("failed to parse created_at: %v", parseErr)
+	}
+
+	// Parse revoked_at timestamp if present
+	if revokedAt.Valid {
+		revokedAtTime, err := time.Parse(time.RFC3339, revokedAt.String)
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse revoked_at: %v", err)
+		}
+		cert.RevokedAt = &revokedAtTime
+	}
+
+	// Parse revocation reason if present
+	if revocationReason.Valid {
+		reason := int(revocationReason.Int64)
+		cert.RevocationReason = &reason
 	}
 
 	return cert, nil
@@ -179,12 +214,14 @@ func (db *Database) GetCertificateByID(id string) (*Certificate, error) {
 
 // GetCertificateByOrderID gets a certificate by order ID
 func (db *Database) GetCertificateByOrderID(orderID string) (*Certificate, error) {
-	row := db.DB.QueryRow("SELECT id, order_id, certificate_pem, private_key_pem, created_at FROM certificates WHERE order_id = ?", orderID)
+	row := db.DB.QueryRow("SELECT id, order_id, certificate_pem, private_key_pem, serial_number, status, revoked_at, revocation_reason, created_at FROM certificates WHERE order_id = ?", orderID)
 
 	cert := &Certificate{}
 	var createdAt string
+	var revokedAt sql.NullString
+	var revocationReason sql.NullInt64
 
-	if err := row.Scan(&cert.ID, &cert.OrderID, &cert.CertificatePEM, &cert.PrivateKeyPEM, &createdAt); err != nil {
+	if err := row.Scan(&cert.ID, &cert.OrderID, &cert.CertificatePEM, &cert.PrivateKeyPEM, &cert.SerialNumber, &cert.Status, &revokedAt, &revocationReason, &createdAt); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, errors.New("certificate not found")
 		}
@@ -196,6 +233,21 @@ func (db *Database) GetCertificateByOrderID(orderID string) (*Certificate, error
 	cert.CreatedAt, parseErr = time.Parse(time.RFC3339, createdAt)
 	if parseErr != nil {
 		return nil, fmt.Errorf("failed to parse created_at: %v", parseErr)
+	}
+
+	// Parse revoked_at timestamp if present
+	if revokedAt.Valid {
+		revokedAtTime, err := time.Parse(time.RFC3339, revokedAt.String)
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse revoked_at: %v", err)
+		}
+		cert.RevokedAt = &revokedAtTime
+	}
+
+	// Parse revocation reason if present
+	if revocationReason.Valid {
+		reason := int(revocationReason.Int64)
+		cert.RevocationReason = &reason
 	}
 
 	return cert, nil
@@ -392,6 +444,132 @@ func (db *Database) GetChallengesByOrderID(orderID string) ([]*Challenge, error)
 	}
 
 	return challenges, nil
+}
+
+// RevokeCertificate marks a certificate as revoked in the database
+func (db *Database) RevokeCertificate(serialNumber string, reason int) error {
+	now := time.Now()
+	sql := `
+	UPDATE certificates 
+	SET status = 'revoked', revoked_at = ?, revocation_reason = ?
+	WHERE serial_number = ? AND status = 'valid'
+	`
+	
+	result, err := db.DB.Exec(sql, now.Format(time.RFC3339), reason, serialNumber)
+	if err != nil {
+		return fmt.Errorf("failed to revoke certificate: %v", err)
+	}
+	
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("failed to check rows affected: %v", err)
+	}
+	
+	if rowsAffected == 0 {
+		return errors.New("certificate not found or already revoked")
+	}
+	
+	return nil
+}
+
+// GetRevokedCertificates returns all revoked certificates
+func (db *Database) GetRevokedCertificates() ([]*Certificate, error) {
+	rows, err := db.DB.Query(`
+		SELECT id, order_id, certificate_pem, private_key_pem, serial_number, status, revoked_at, revocation_reason, created_at 
+		FROM certificates 
+		WHERE status = 'revoked'
+		ORDER BY revoked_at DESC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query revoked certificates: %v", err)
+	}
+	defer rows.Close()
+
+	var certificates []*Certificate
+	for rows.Next() {
+		cert := &Certificate{}
+		var createdAt string
+		var revokedAt sql.NullString
+		var revocationReason sql.NullInt64
+
+		if err := rows.Scan(&cert.ID, &cert.OrderID, &cert.CertificatePEM, &cert.PrivateKeyPEM, &cert.SerialNumber, &cert.Status, &revokedAt, &revocationReason, &createdAt); err != nil {
+			return nil, fmt.Errorf("failed to scan certificate: %v", err)
+		}
+
+		// Parse created_at timestamp
+		cert.CreatedAt, err = time.Parse(time.RFC3339, createdAt)
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse created_at: %v", err)
+		}
+
+		// Parse revoked_at timestamp (should always be present for revoked certs)
+		if revokedAt.Valid {
+			revokedAtTime, err := time.Parse(time.RFC3339, revokedAt.String)
+			if err != nil {
+				return nil, fmt.Errorf("failed to parse revoked_at: %v", err)
+			}
+			cert.RevokedAt = &revokedAtTime
+		}
+
+		// Parse revocation reason
+		if revocationReason.Valid {
+			reason := int(revocationReason.Int64)
+			cert.RevocationReason = &reason
+		}
+
+		certificates = append(certificates, cert)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating certificates: %v", err)
+	}
+
+	return certificates, nil
+}
+
+// GetCertificateBySerialNumber gets a certificate by its serial number
+func (db *Database) GetCertificateBySerialNumber(serialNumber string) (*Certificate, error) {
+	row := db.DB.QueryRow(`
+		SELECT id, order_id, certificate_pem, private_key_pem, serial_number, status, revoked_at, revocation_reason, created_at 
+		FROM certificates 
+		WHERE serial_number = ?
+	`, serialNumber)
+
+	cert := &Certificate{}
+	var createdAt string
+	var revokedAt sql.NullString
+	var revocationReason sql.NullInt64
+
+	if err := row.Scan(&cert.ID, &cert.OrderID, &cert.CertificatePEM, &cert.PrivateKeyPEM, &cert.SerialNumber, &cert.Status, &revokedAt, &revocationReason, &createdAt); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, errors.New("certificate not found")
+		}
+		return nil, fmt.Errorf("failed to get certificate: %v", err)
+	}
+
+	// Parse created_at timestamp
+	var parseErr error
+	cert.CreatedAt, parseErr = time.Parse(time.RFC3339, createdAt)
+	if parseErr != nil {
+		return nil, fmt.Errorf("failed to parse created_at: %v", parseErr)
+	}
+
+	// Parse revoked_at timestamp if present
+	if revokedAt.Valid {
+		revokedAtTime, err := time.Parse(time.RFC3339, revokedAt.String)
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse revoked_at: %v", err)
+		}
+		cert.RevokedAt = &revokedAtTime
+	}
+
+	// Parse revocation reason if present
+	if revocationReason.Valid {
+		reason := int(revocationReason.Int64)
+		cert.RevocationReason = &reason
+	}
+
+	return cert, nil
 }
 
 // Close 关闭数据库连接

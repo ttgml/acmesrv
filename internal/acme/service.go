@@ -578,11 +578,24 @@ func (s *Service) FinalizeOrder(orderID string, csr []byte) (string, error) {
 		return "", err
 	}
 
-	// Save certificate to database
+	// Parse certificate to extract serial number
+	block, _ := pem.Decode(certPEM)
+	if block == nil || block.Type != "CERTIFICATE" {
+		return "", errors.New("failed to decode issued certificate")
+	}
+	
+	issuedCert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return "", fmt.Errorf("failed to parse issued certificate: %v", err)
+	}
+
+	// Save certificate to database with serial number and status
 	certificate := &Certificate{
 		ID:             orderID, // Use order ID as certificate ID
 		OrderID:        orderID,
 		CertificatePEM: certPEM,
+		SerialNumber:   issuedCert.SerialNumber.String(),
+		Status:         "valid",
 		CreatedAt:      time.Now(),
 	}
 
@@ -896,20 +909,22 @@ func (s *Service) RevokeCertificate(accountID string, certData []byte, reason in
 	// Get serial number as string
 	serialNumber := cert.SerialNumber.String()
 
-	// Check if certificate is already revoked
-	s.revokeMutex.RLock()
-	if _, exists := s.revokedCerts[serialNumber]; exists {
-		s.revokeMutex.RUnlock()
+	// Check if certificate is already revoked by checking database
+	if s.IsCertificateRevoked(serialNumber) {
 		return errors.New("certificate already revoked")
 	}
-	s.revokeMutex.RUnlock()
 
 	// Verify that the account has authority to revoke this certificate
 	if err := s.verifyRevocationAuthority(accountID, cert); err != nil {
 		return fmt.Errorf("unauthorized revocation request: %v", err)
 	}
 
-	// Add certificate to revoked list
+	// Revoke certificate in database
+	if err := s.db.RevokeCertificate(serialNumber, reason); err != nil {
+		return fmt.Errorf("failed to revoke certificate in database: %v", err)
+	}
+
+	// Also keep it in memory for fast lookup (optional, can be removed if needed)
 	s.revokeMutex.Lock()
 	s.revokedCerts[serialNumber] = time.Now()
 	s.revokeMutex.Unlock()
@@ -975,10 +990,21 @@ func (s *Service) verifyRevocationAuthority(accountID string, cert *x509.Certifi
 
 // IsCertificateRevoked checks if a certificate has been revoked
 func (s *Service) IsCertificateRevoked(serialNumber string) bool {
+	// First check memory cache for fast lookup
 	s.revokeMutex.RLock()
-	_, revoked := s.revokedCerts[serialNumber]
+	if _, revoked := s.revokedCerts[serialNumber]; revoked {
+		s.revokeMutex.RUnlock()
+		return true
+	}
 	s.revokeMutex.RUnlock()
-	return revoked
+
+	// Check database for persistent revocation status
+	cert, err := s.db.GetCertificateBySerialNumber(serialNumber)
+	if err != nil {
+		return false // Certificate not found
+	}
+
+	return cert.Status == "revoked"
 }
 
 // StartCleanupRoutine starts a background routine to clean up expired revocations
