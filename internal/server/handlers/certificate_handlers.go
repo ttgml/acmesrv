@@ -4,12 +4,14 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"strings"
 )
 
 // HandleCertificate handles the ACME certificate download endpoint
 func (h *HandlerGroup) HandleCertificate(w http.ResponseWriter, r *http.Request) {
-	if r.Method != "GET" {
+	// ACME客户端使用POST-as-GET方法获取证书
+	if r.Method != "GET" && r.Method != "POST" {
 		h.HandleError(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
@@ -39,8 +41,17 @@ func (h *HandlerGroup) HandleCertificate(w http.ResponseWriter, r *http.Request)
 		
 		// Set Content-Type header
 		w.Header().Set("Content-Type", "application/pkix-cert")
-		// Return mock certificate data
-		w.Write([]byte(fmt.Sprintf("Mock certificate data for %s", certificateID)))
+		
+		// 读取实际的证书文件
+		certPath := fmt.Sprintf("%s/%s.crt", h.Service.GetCertDir(), certificateID)
+		certData, err := os.ReadFile(certPath)
+		if err != nil {
+			h.HandleError(w, http.StatusInternalServerError, "Failed to read certificate file")
+			return
+		}
+		
+		// Return certificate data
+		w.Write(certData)
 		return
 	}
 

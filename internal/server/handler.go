@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"strings"
 
 	"acmesrv/internal/server/handlers"
 )
@@ -32,8 +33,8 @@ func NewHandler(service handlers.Service, debug bool) *Handler {
 	h.mux.HandleFunc("/account/", h.handlers.HandleAccount)
 	// ACME new order endpoint
 	h.mux.HandleFunc("/new-order", h.handlers.HandleNewOrder)
-	// ACME order endpoints
-	h.mux.HandleFunc("/order/", h.handlers.HandleOrder)
+	// ACME order endpoints - 使用自定义处理器来区分GET和POST
+	h.mux.HandleFunc("/order/", h.handleOrder)
 	// ACME challenge endpoints
 	h.mux.HandleFunc("/challenge/", h.handlers.HandleChallenge)
 	// ACME certificate download endpoint
@@ -81,4 +82,23 @@ func (h *Handler) handleDirectory(w http.ResponseWriter, r *http.Request) {
 
 	// Return directory
 	h.handlers.RespondWithJSON(w, http.StatusOK, directory)
+}
+
+// handleOrder handles the ACME order endpoint with method dispatch
+func (h *Handler) handleOrder(w http.ResponseWriter, r *http.Request) {
+	// Check if this is a finalize request
+	if strings.HasSuffix(r.URL.Path, "/finalize") {
+		h.handlers.HandleFinalizeOrder(w, r)
+		return
+	}
+
+	// Dispatch based on HTTP method
+	switch r.Method {
+	case "GET":
+		h.handlers.HandleGetOrder(w, r)
+	case "POST":
+		h.handlers.HandleOrder(w, r)
+	default:
+		h.handlers.HandleError(w, http.StatusMethodNotAllowed, "Method not allowed")
+	}
 }

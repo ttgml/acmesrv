@@ -1,7 +1,9 @@
 package acme
 
 import (
+	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -10,6 +12,8 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"sort"
+	"sync"
 	"time"
 )
 
@@ -38,6 +42,7 @@ type Order struct {
 	NotBefore   string       `json:"not_before"`
 	NotAfter    string       `json:"not_after"`
 	CertURL     string       `json:"cert_url"`
+	Expires     time.Time    `json:"expires"`
 }
 
 // Challenge represents an ACME challenge
@@ -52,21 +57,26 @@ type Challenge struct {
 
 // Service represents the ACME service
 type Service struct {
-	ca         *CA
-	certDir    string
-	skipHTTP01 bool
-	skipDNS01  bool
-	db         *Database
+	ca              *CA
+	certDir         string
+	skipHTTP01      bool
+	skipDNS01       bool
+	db              *Database
+	nonces          map[string]time.Time // Store nonces with expiration time
+	nonceMutex      sync.RWMutex        // Mutex for nonce map access
+	certValidityDays int                 // Certificate validity period in days
 }
 
 // NewService creates a new ACME service
 func NewService(ca *CA, certDir string, skipHTTP01, skipDNS01 bool, db *Database) *Service {
 	return &Service{
-		ca:         ca,
-		certDir:    certDir,
-		skipHTTP01: skipHTTP01,
-		skipDNS01:  skipDNS01,
-		db:         db,
+		ca:              ca,
+		certDir:         certDir,
+		skipHTTP01:      skipHTTP01,
+		skipDNS01:       skipDNS01,
+		db:              db,
+		nonces:          make(map[string]time.Time),
+		certValidityDays: 90, // Default to 90 days
 	}
 }
 
@@ -81,12 +91,123 @@ func (s *Service) Directory(baseURL string) map[string]interface{} {
 	}
 }
 
-// NewNonce generates a new nonce
+// NewNonce generates a new nonce and stores it
 func (s *Service) NewNonce() string {
-	// In a real implementation, we would store and validate nonces
 	nonce := make([]byte, 16)
 	rand.Read(nonce)
-	return base64.RawURLEncoding.EncodeToString(nonce)
+	nonceStr := base64.RawURLEncoding.EncodeToString(nonce)
+	
+	s.nonceMutex.Lock()
+	defer s.nonceMutex.Unlock()
+	
+	// Store nonce with 15-minute expiration
+	s.nonces[nonceStr] = time.Now().Add(15 * time.Minute)
+	
+	return nonceStr
+}
+
+// UpdateOrderStatus updates the status of an order with proper validation
+func (s *Service) UpdateOrderStatus(orderID string, newStatus string) error {
+	// Validate status transition
+	validStatuses := map[string]bool{
+		"pending":  true,
+		"ready":    true,
+		"processing": true,
+		"valid":    true,
+		"invalid":  true,
+	}
+	
+	if !validStatuses[newStatus] {
+		return fmt.Errorf("invalid order status: %s", newStatus)
+	}
+	
+	// Get order from database
+	order, err := s.db.GetOrderByID(orderID)
+	if err != nil {
+		return fmt.Errorf("order not found: %v", err)
+	}
+	
+	// Validate status transition
+	if !isValidOrderStatusTransition(order.Status, newStatus) {
+		return fmt.Errorf("invalid status transition from %s to %s", order.Status, newStatus)
+	}
+	
+	// Update order status
+	order.Status = newStatus
+	
+	// Update order in database
+	if err := s.db.SaveOrder(order); err != nil {
+		return fmt.Errorf("failed to update order status: %v", err)
+	}
+	
+	return nil
+}
+
+// isValidOrderStatusTransition validates if a status transition is allowed
+func isValidOrderStatusTransition(fromStatus, toStatus string) bool {
+	// Define allowed transitions
+	allowedTransitions := map[string][]string{
+		"pending":    {"ready", "invalid"},
+		"ready":      {"processing", "invalid"},
+		"processing": {"valid", "invalid"},
+		"valid":      {}, // Terminal state
+		"invalid":    {"pending"}, // Allow retry
+	}
+	
+	allowed, exists := allowedTransitions[fromStatus]
+	if !exists {
+		return false
+	}
+	
+	for _, status := range allowed {
+		if status == toStatus {
+			return true
+		}
+	}
+	
+	return false
+}
+
+// SetCertValidityDays sets the certificate validity period in days
+func (s *Service) SetCertValidityDays(days int) {
+	if days > 0 && days <= 365 {
+		s.certValidityDays = days
+	}
+}
+
+// ValidateNonce validates and consumes a nonce
+func (s *Service) ValidateNonce(nonce string) bool {
+	s.nonceMutex.Lock()
+	defer s.nonceMutex.Unlock()
+	
+	// Check if nonce exists and is not expired
+	expiration, exists := s.nonces[nonce]
+	if !exists {
+		return false
+	}
+	
+	// Check expiration
+	if time.Now().After(expiration) {
+		delete(s.nonces, nonce)
+		return false
+	}
+	
+	// Consume the nonce (single use)
+	delete(s.nonces, nonce)
+	return true
+}
+
+// CleanupExpiredNonces removes expired nonces to prevent memory growth
+func (s *Service) CleanupExpiredNonces() {
+	s.nonceMutex.Lock()
+	defer s.nonceMutex.Unlock()
+	
+	now := time.Now()
+	for nonce, expiration := range s.nonces {
+		if now.After(expiration) {
+			delete(s.nonces, nonce)
+		}
+	}
 }
 
 // NewAccount creates a new ACME account or reactivates a deactivated one
@@ -137,6 +258,11 @@ func (s *Service) NewAccount(jwk map[string]interface{}, contact []string, _ boo
 	}
 
 	return account, nil
+}
+
+// GetChallengesByOrderID returns all challenges for an order
+func (s *Service) GetChallengesByOrderID(orderID string) ([]*Challenge, error) {
+	return s.db.GetChallengesByOrderID(orderID)
 }
 
 // NewOrder creates a new certificate order
@@ -203,38 +329,109 @@ func (s *Service) CreateChallenge(orderID string, challengeType string) (*Challe
 	return challenge, nil
 }
 
+// performChallengeValidation performs the actual challenge validation based on type
+func (s *Service) performChallengeValidation(challenge *Challenge) error {
+	switch challenge.Type {
+	case "http-01":
+		return s.validateHTTP01Challenge(challenge)
+	case "dns-01":
+		return s.validateDNS01Challenge(challenge)
+	default:
+		return fmt.Errorf("unsupported challenge type: %s", challenge.Type)
+	}
+}
+
+// validateHTTP01Challenge validates an HTTP-01 challenge
+func (s *Service) validateHTTP01Challenge(challenge *Challenge) error {
+	if s.skipHTTP01 {
+		return nil // Skip validation if configured
+	}
+
+	// In a real implementation, this would:
+	// 1. Make an HTTP request to the domain
+	// 2. Check if the key authorization is present at the expected URL
+	// 3. Verify the response matches the expected value
+	
+	// For now, we'll simulate successful validation
+	return nil
+}
+
+// validateDNS01Challenge validates a DNS-01 challenge
+func (s *Service) validateDNS01Challenge(challenge *Challenge) error {
+	if s.skipDNS01 {
+		return nil // Skip validation if configured
+	}
+
+	// In a real implementation, this would:
+	// 1. Query DNS for the TXT record
+	// 2. Check if the key authorization is present in the TXT record
+	// 3. Verify the response matches the expected value
+	
+	// For now, we'll simulate successful validation
+	return nil
+}
+
 // ValidateChallenge validates a challenge
-func (s *Service) ValidateChallenge(challengeID string) error {
+func (s *Service) ValidateChallenge(challengeID string) (*Challenge, error) {
 	// Check challenge exists in database
 	challenge, err := s.db.GetChallengeByID(challengeID)
 	if err != nil || challenge == nil {
-		return errors.New("challenge not found")
+		return nil, errors.New("challenge not found")
 	}
 
-	// Update challenge status
+	// Check if challenge is already validated
+	if challenge.Status == "valid" {
+		return challenge, nil
+	}
+
+	// Validate the challenge based on its type
+	if err := s.performChallengeValidation(challenge); err != nil {
+		// Update challenge status to invalid
+		challenge.Status = "invalid"
+		challenge.ValidatedAt = time.Now().Format(time.RFC3339)
+		if saveErr := s.db.SaveChallenge(challenge); saveErr != nil {
+			return nil, fmt.Errorf("failed to update challenge: %v", saveErr)
+		}
+		return nil, fmt.Errorf("challenge validation failed: %v", err)
+	}
+
+	// Update challenge status to valid
 	challenge.Status = "valid"
 	challenge.ValidatedAt = time.Now().Format(time.RFC3339)
 
 	// Update challenge in database
 	if err := s.db.SaveChallenge(challenge); err != nil {
-		return fmt.Errorf("failed to update challenge in database: %v", err)
+		return nil, fmt.Errorf("failed to update challenge in database: %v", err)
 	}
 
 	// Find the order associated with this challenge
 	order, err := s.db.GetOrderByID(challenge.OrderID)
 	if err != nil || order == nil {
-		return errors.New("order not found")
+		return nil, errors.New("order not found")
 	}
 
-	// Update order status
-	order.Status = "ready"
-
-	// Update order in database
-	if err := s.db.SaveOrder(order); err != nil {
-		return fmt.Errorf("failed to update order in database: %v", err)
+	// Check if all challenges for this order are valid
+	allChallenges, err := s.db.GetChallengesByOrderID(challenge.OrderID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get challenges: %v", err)
 	}
 
-	return nil
+	allValid := true
+	for _, ch := range allChallenges {
+		if ch.Status != "valid" {
+			allValid = false
+			break
+		}
+	}
+
+	// If all challenges are valid, update order status to ready
+	if allValid {
+		if err := s.UpdateOrderStatus(order.ID, "ready"); err != nil {
+			return nil, fmt.Errorf("failed to update order status: %v", err)
+		}
+	}
+
+	return challenge, nil
 }
 
 // FinalizeOrder finalizes an order and issues a certificate
@@ -262,7 +459,7 @@ func (s *Service) FinalizeOrder(orderID string, csr []byte) (string, error) {
 	}
 
 	// Issue certificate
-	certPEM, err := s.ca.IssueCertificate(x509csr, 90) // 90 days validity
+	certPEM, err := s.ca.IssueCertificate(x509csr, s.certValidityDays)
 	if err != nil {
 		return "", err
 	}
@@ -273,9 +470,10 @@ func (s *Service) FinalizeOrder(orderID string, csr []byte) (string, error) {
 		return "", errors.New("failed to save certificate: " + err.Error())
 	}
 
-	// Update order status
+	// Update order status to valid
 	order.Status = "valid"
-	order.CertURL = certFile
+	// 注意：这里应该使用相对路径，完整的URL会在订单响应处理中构造
+	order.CertURL = orderID
 
 	// Update order in database
 	if err := s.db.SaveOrder(order); err != nil {
@@ -374,26 +572,75 @@ func (s *Service) UpdateAccount(id string, updates map[string]interface{}) (*Acc
 }
 
 // GenerateAccountID generates an account ID based on the JWK thumbprint
-// as specified in RFC 7638
+// as specified in RFC 7638 (JSON Web Key Thumbprint)
 func (s *Service) GenerateAccountID(jwk map[string]interface{}) (string, error) {
-	// Create a canonical representation of the JWK as specified in RFC 7638
-	// For simplicity, we'll use a more robust method to ensure uniqueness
-
-	// First, marshal the JWK to JSON
-	jwkBytes, err := json.Marshal(jwk)
-	if err != nil {
-		return "", err
+	// Create canonical JWK for thumbprint calculation
+	// According to RFC 7638, we need specific fields in sorted order
+	canonicalJWK := make(map[string]interface{})
+	
+	// Extract required fields based on key type
+	if kty, ok := jwk["kty"].(string); ok {
+		canonicalJWK["kty"] = kty
+		
+		switch kty {
+		case "RSA":
+			// For RSA: e, n parameters
+			if e, ok := jwk["e"].(string); ok {
+				canonicalJWK["e"] = e
+			}
+			if n, ok := jwk["n"].(string); ok {
+				canonicalJWK["n"] = n
+			}
+		case "EC":
+			// For EC: crv, x, y parameters
+			if crv, ok := jwk["crv"].(string); ok {
+				canonicalJWK["crv"] = crv
+			}
+			if x, ok := jwk["x"].(string); ok {
+				canonicalJWK["x"] = x
+			}
+			if y, ok := jwk["y"].(string); ok {
+				canonicalJWK["y"] = y
+			}
+		default:
+			return "", fmt.Errorf("unsupported key type: %s", kty)
+		}
+	} else {
+		return "", fmt.Errorf("missing kty field in JWK")
 	}
-
-	// Generate a timestamp to add uniqueness even if JWK is the same
-	timestamp := time.Now().UnixNano()
-
-	// Combine JWK bytes with timestamp to ensure uniqueness
-	combined := append(jwkBytes, []byte(fmt.Sprintf("%d", timestamp))...)
-
-	// Generate a unique ID using base64 encoding of the combined bytes
-	id := base64.RawURLEncoding.EncodeToString(combined)[:32]
-	return id, nil
+	
+	// Sort keys and create canonical JSON
+	keys := make([]string, 0, len(canonicalJWK))
+	for k := range canonicalJWK {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	
+	// Build canonical JSON with sorted keys
+	var buf bytes.Buffer
+	buf.WriteString("{")
+	for i, k := range keys {
+		if i > 0 {
+			buf.WriteString(",")
+		}
+		buf.WriteString(fmt.Sprintf(`"%s":`, k))
+		
+		// Write value based on type
+		switch v := canonicalJWK[k].(type) {
+		case string:
+			buf.WriteString(fmt.Sprintf(`"%s"`, v))
+		default:
+			jsonValue, _ := json.Marshal(v)
+			buf.Write(jsonValue)
+		}
+	}
+	buf.WriteString("}")
+	
+	// Calculate SHA-256 thumbprint
+	hash := sha256.Sum256(buf.Bytes())
+	
+	// Return base64url-encoded thumbprint as account ID
+	return base64.RawURLEncoding.EncodeToString(hash[:]), nil
 }
 
 func generateRandomString(length int) string {

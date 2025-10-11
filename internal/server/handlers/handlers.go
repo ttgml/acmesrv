@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"sync"
+
 	"acmesrv/internal/acme"
 )
 
@@ -8,6 +10,7 @@ import (
 type Service interface {
 	Directory(baseURL string) map[string]interface{}
 	NewNonce() string
+	ValidateNonce(nonce string) bool
 	GetAccountByJWK(jwk map[string]interface{}) (*acme.Account, bool)
 	GetAccountByID(id string) (*acme.Account, error)
 	GetOrderByID(id string) (*acme.Order, error)
@@ -16,7 +19,8 @@ type Service interface {
 	GenerateAccountID(jwk map[string]interface{}) (string, error)
 	NewOrder(accountID string, identifiers []acme.Identifier, notBefore, notAfter string) (*acme.Order, error)
 	CreateChallenge(orderID, challengeType string) (*acme.Challenge, error)
-	ValidateChallenge(challengeID string) error
+	ValidateChallenge(challengeID string) (*acme.Challenge, error)
+	GetChallengesByOrderID(orderID string) ([]*acme.Challenge, error)
 	FinalizeOrder(orderID string, csrData []byte) (string, error)
 	GetCertDir() string
 }
@@ -25,12 +29,22 @@ type Service interface {
 type HandlerGroup struct {
 	Service Service
 	Debug   bool
+	jwsCache map[string]map[string]interface{}
+	cacheMu  sync.RWMutex
 }
 
 // NewHandlerGroup creates a new handler group
 func NewHandlerGroup(service Service, debug bool) *HandlerGroup {
 	return &HandlerGroup{
-		Service: service,
-		Debug:   debug,
+		Service:  service,
+		Debug:    debug,
+		jwsCache: make(map[string]map[string]interface{}),
 	}
+}
+
+// ClearJWSCache clears the JWS cache to prevent memory leaks
+func (h *HandlerGroup) ClearJWSCache() {
+	h.cacheMu.Lock()
+	defer h.cacheMu.Unlock()
+	h.jwsCache = make(map[string]map[string]interface{})
 }

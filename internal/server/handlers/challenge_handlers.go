@@ -50,7 +50,7 @@ func (h *HandlerGroup) HandleChallenge(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Validate challenge - it only returns error, not the challenge itself
-	err = h.Service.ValidateChallenge(challengeID)
+	challenge, err := h.Service.ValidateChallenge(challengeID)
 	if err != nil {
 		h.HandleError(w, http.StatusNotFound, err.Error())
 		return
@@ -61,14 +61,25 @@ func (h *HandlerGroup) HandleChallenge(w http.ResponseWriter, r *http.Request) {
 	// Set Replay-Nonce header
 	w.Header().Set("Replay-Nonce", nonce)
 
-	// Prepare challenge response with minimal information since we don't have the challenge data
+	// Prepare challenge response with actual challenge data
 	baseURL := h.GetBaseURL(r)
 	challengeResponse := map[string]interface{}{
-		"type":   "http-01",
-		"status": "valid",
-		"token":  challengeID,
+		"type":   challenge.Type,
+		"status": challenge.Status,
+		"token":  challenge.Token,
 		"url":    fmt.Sprintf("%s/challenge/%s", baseURL, challengeID),
 	}
+	
+	// Add validation timestamp if available
+	if challenge.ValidatedAt != "" {
+		challengeResponse["validated"] = challenge.ValidatedAt
+	}
+
+	// Set Link header for "up" relation pointing to the authorization
+	// Use the actual order ID from the challenge object
+	authzID := fmt.Sprintf("%s-12345", challenge.OrderID) // Construct authz ID
+	authzURL := fmt.Sprintf("%s/authz/%s", baseURL, authzID)
+	w.Header().Set("Link", fmt.Sprintf("<%s>; rel=\"up\"", authzURL))
 
 	// Return challenge details
 	h.RespondWithJSON(w, http.StatusOK, challengeResponse)

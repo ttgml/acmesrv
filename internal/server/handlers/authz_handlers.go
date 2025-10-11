@@ -54,19 +54,25 @@ func (h *HandlerGroup) HandleAuthz(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Extract order ID from authzID
+	// Assuming authzID format is orderID-randomString
+	// Find the last dash to split orderID from the random suffix
+	lastDashIndex := strings.LastIndex(authzID, "-")
+	if lastDashIndex == -1 {
+		h.HandleError(w, http.StatusBadRequest, "Invalid authorization ID format")
+		return
+	}
+	orderID := authzID[:lastDashIndex]
+
 	// Generate new nonce
 	nonce := h.Service.NewNonce()
 	// Set Replay-Nonce header
 	w.Header().Set("Replay-Nonce", nonce)
 
-	// Extract order ID from authzID
-	// Assuming authzID format is orderID-randomString
-	parts := strings.Split(authzID, "-")
-	if len(parts) < 2 {
-		h.HandleError(w, http.StatusBadRequest, "Invalid authorization ID format")
-		return
-	}
-	orderID := parts[0]
+	// Set Link header for "up" relation pointing to the order
+	baseURL := h.GetBaseURL(r)
+	orderURL := fmt.Sprintf("%s/order/%s", baseURL, orderID)
+	w.Header().Set("Link", fmt.Sprintf("<%s>; rel=\"up\"", orderURL))
 
 	// Get order to verify it exists
 	// Using GetOrderByID from helper functions
@@ -88,26 +94,49 @@ func (h *HandlerGroup) HandleAuthz(w http.ResponseWriter, r *http.Request) {
 		identifier = order.Identifiers[0]
 	}
 
-	// Create HTTP-01 challenge
-	// Service.CreateChallenge only takes 2 parameters
-	challenge, err := h.Service.CreateChallenge(orderID, "http-01")
+	// Get all challenges for this order
+	challenges, err := h.Service.GetChallengesByOrderID(orderID)
 	if err != nil {
 		h.HandleError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
-	// Prepare authorization response
-	baseURL := h.GetBaseURL(r)
-	authzResponse := map[string]interface{}{
-		"status":     "pending",
-		"expires":    time.Now().Add(24 * time.Hour).Format(time.RFC3339),
-		"identifier": identifier,
-		"challenges": []map[string]interface{}{{
+	// If no challenges exist, create one
+	if len(challenges) == 0 {
+		challenge, err := h.Service.CreateChallenge(orderID, "http-01")
+		if err != nil {
+			h.HandleError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		challenges = []*acme.Challenge{challenge}
+	}
+
+	// Determine authorization status based on challenges
+	authzStatus := "pending"
+	for _, challenge := range challenges {
+		if challenge.Status == "valid" {
+			authzStatus = "valid"
+			break
+		}
+	}
+
+	// Prepare challenges array for response
+	challengesArray := make([]map[string]interface{}, len(challenges))
+	for i, challenge := range challenges {
+		challengesArray[i] = map[string]interface{}{
 			"type":   challenge.Type,
 			"status": challenge.Status,
 			"token":  challenge.Token,
 			"url":    fmt.Sprintf("%s/challenge/%s", baseURL, challenge.ID),
-		}},
+		}
+	}
+
+	// Prepare authorization response
+	authzResponse := map[string]interface{}{
+		"status":     authzStatus,
+		"expires":    time.Now().Add(24 * time.Hour).Format(time.RFC3339),
+		"identifier": identifier,
+		"challenges": challengesArray,
 		"wildcard": false,
 	}
 

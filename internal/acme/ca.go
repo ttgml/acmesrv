@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io/ioutil"
 	"math/big"
 	"time"
@@ -84,9 +85,15 @@ func NewCA(certPath, keyPath string) (*CA, error) {
 
 // IssueCertificate issues a new certificate based on the given CSR
 func (ca *CA) IssueCertificate(csr *x509.CertificateRequest, validityDays int) ([]byte, error) {
+	// Generate random serial number
+	serialNumber, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate serial number: %v", err)
+	}
+
 	// Create certificate template
 	cert := &x509.Certificate{
-		SerialNumber: big.NewInt(2023),
+		SerialNumber: serialNumber,
 		Subject:      csr.Subject,
 		NotBefore:    time.Now(),
 		NotAfter:     time.Now().AddDate(0, 0, validityDays),
@@ -115,11 +122,20 @@ func (ca *CA) IssueCertificate(csr *x509.CertificateRequest, validityDays int) (
 		return nil, errors.New("failed to create certificate: " + err.Error())
 	}
 
-	// Encode certificate to PEM
-	certPEM := pem.EncodeToMemory(&pem.Block{
+	// Encode leaf certificate to PEM
+	leafPEM := pem.EncodeToMemory(&pem.Block{
 		Type:  "CERTIFICATE",
 		Bytes: certBytes,
 	})
 
-	return certPEM, nil
+	// Encode CA certificate to PEM for the chain
+	caPEM := pem.EncodeToMemory(&pem.Block{
+		Type:  "CERTIFICATE",
+		Bytes: ca.Certificate.Raw,
+	})
+
+	// Combine leaf certificate and CA certificate to create full chain
+	fullChain := append(leafPEM, caPEM...)
+
+	return fullChain, nil
 }

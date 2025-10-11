@@ -166,20 +166,36 @@ func (h *HandlerGroup) HandleOrder(w http.ResponseWriter, r *http.Request) {
 	// Set Replay-Nonce header
 	w.Header().Set("Replay-Nonce", nonce)
 
-	// Prepare order response
+	// Prepare order response using actual order data
 	baseURL := h.GetBaseURL(r)
-	// 使用mock数据响应，不再引用order变量
+	
+	// Build authorization URLs
+	authzURLs := make([]string, 0)
+	for i := range order.Identifiers {
+		authzURLs = append(authzURLs, fmt.Sprintf("%s/authz/%s-%d", baseURL, order.ID, i))
+	}
+	
 	orderResponse := map[string]interface{}{
-		"id":             orderID,
-		"status":         "pending",
-		"expires":        time.Now().Add(7 * 24 * time.Hour).Format(time.RFC3339),
-		"identifiers":    []map[string]interface{}{{"type": "dns", "value": "example.com"}},
-		"authorizations": []string{fmt.Sprintf("%s/authz/%s-12345", baseURL, orderID)},
-		"finalize":       fmt.Sprintf("%s/order/%s/finalize", baseURL, orderID),
-		"account":        fmt.Sprintf("%s/account/test-account-id", baseURL),
-		"certificate":    "",
-		"notBefore":      "",
-		"notAfter":       "",
+		"id":             order.ID,
+		"status":         order.Status,
+		"expires":        order.Expires.Format(time.RFC3339),
+		"identifiers":    order.Identifiers,
+		"authorizations": authzURLs,
+		"finalize":       fmt.Sprintf("%s/order/%s/finalize", baseURL, order.ID),
+		"account":        fmt.Sprintf("%s/account/%s", baseURL, order.AccountID),
+	}
+	
+	// Add certificate URL if order is valid
+	if order.Status == "valid" && order.CertURL != "" {
+		orderResponse["certificate"] = fmt.Sprintf("%s/cert/%s", baseURL, order.CertURL)
+	}
+	
+	// Add notBefore and notAfter if available
+	if order.NotBefore != "" {
+		orderResponse["notBefore"] = order.NotBefore
+	}
+	if order.NotAfter != "" {
+		orderResponse["notAfter"] = order.NotAfter
 	}
 
 	// Return order details
@@ -201,8 +217,7 @@ func (h *HandlerGroup) HandleGetOrder(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get order - 使用helper中的方法而不是Service接口中的
-	var getOrderErr error
-	_, getOrderErr = h.GetOrderByID(orderID)
+	order, getOrderErr := h.GetOrderByID(orderID)
 	if getOrderErr != nil {
 		h.HandleError(w, http.StatusNotFound, "Order not found")
 		return
@@ -213,20 +228,36 @@ func (h *HandlerGroup) HandleGetOrder(w http.ResponseWriter, r *http.Request) {
 	// Set Replay-Nonce header
 	w.Header().Set("Replay-Nonce", nonce)
 
-	// Prepare order response
+	// Prepare order response using actual order data
 	baseURL := h.GetBaseURL(r)
-	// 使用mock数据响应，不再引用order变量
+	
+	// Build authorization URLs
+	authzURLs := make([]string, 0)
+	for i := range order.Identifiers {
+		authzURLs = append(authzURLs, fmt.Sprintf("%s/authz/%s-%d", baseURL, order.ID, i))
+	}
+	
 	orderResponse := map[string]interface{}{
-		"id":             orderID,
-		"status":         "pending",
-		"expires":        time.Now().Add(7 * 24 * time.Hour).Format(time.RFC3339),
-		"identifiers":    []map[string]interface{}{{"type": "dns", "value": "example.com"}},
-		"authorizations": []string{fmt.Sprintf("%s/authz/%s-12345", baseURL, orderID)},
-		"finalize":       fmt.Sprintf("%s/order/%s/finalize", baseURL, orderID),
-		"account":        fmt.Sprintf("%s/account/test-account-id", baseURL),
-		"certificate":    "",
-		"notBefore":      "",
-		"notAfter":       "",
+		"id":             order.ID,
+		"status":         order.Status,
+		"expires":        order.Expires.Format(time.RFC3339),
+		"identifiers":    order.Identifiers,
+		"authorizations": authzURLs,
+		"finalize":       fmt.Sprintf("%s/order/%s/finalize", baseURL, order.ID),
+		"account":        fmt.Sprintf("%s/account/%s", baseURL, order.AccountID),
+	}
+	
+	// Add certificate URL if order is valid
+	if order.Status == "valid" && order.CertURL != "" {
+		orderResponse["certificate"] = fmt.Sprintf("%s/cert/%s", baseURL, order.CertURL)
+	}
+	
+	// Add notBefore and notAfter if available
+	if order.NotBefore != "" {
+		orderResponse["notBefore"] = order.NotBefore
+	}
+	if order.NotAfter != "" {
+		orderResponse["notAfter"] = order.NotAfter
 	}
 
 	// Return order details
@@ -262,8 +293,7 @@ func (h *HandlerGroup) HandleFinalizeOrder(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Get order - 使用helper中的方法而不是Service接口中的
-	var getOrderErr error
-	_, getOrderErr = h.GetOrderByID(orderID)
+	_, getOrderErr := h.GetOrderByID(orderID)
 	if getOrderErr != nil {
 		h.HandleError(w, http.StatusNotFound, "Order not found")
 		return
@@ -332,8 +362,6 @@ func (h *HandlerGroup) HandleFinalizeOrder(w http.ResponseWriter, r *http.Reques
 		"finalize":       fmt.Sprintf("%s/order/%s/finalize", baseURL, orderID),
 		"account":        fmt.Sprintf("%s/account/%s", baseURL, accountID),
 		"certificate":    fmt.Sprintf("%s/cert/%s", baseURL, certificateID),
-		"notBefore":      "",
-		"notAfter":       "",
 	}
 
 	// Return order details

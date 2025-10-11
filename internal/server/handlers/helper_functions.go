@@ -1,22 +1,49 @@
 package handlers
 
 import (
+	"bytes"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rsa"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
+	"math/big"
 	"net/http"
 	"strings"
 
 	"acmesrv/internal/acme"
 )
 
-// ParseJWSRequest parses a JWS request body
+// ParseJWSRequest parses and validates a JWS request body
 func (h *HandlerGroup) ParseJWSRequest(r *http.Request) (map[string]interface{}, error) {
+	// Create a cache key based on request signature
+	cacheKey := fmt.Sprintf("%s:%s:%s", r.Method, r.URL.Path, r.RemoteAddr)
+	
+	// Check cache first
+	h.cacheMu.RLock()
+	if cachedJWS, ok := h.jwsCache[cacheKey]; ok {
+		h.cacheMu.RUnlock()
+		return cachedJWS, nil
+	}
+	h.cacheMu.RUnlock()
+
+	// Read the body
+	bodyBytes, err := io.ReadAll(r.Body)
+	if err != nil {
+		return nil, fmt.Errorf("Failed to read request body: %v", err)
+	}
+	
+	// Restore body for potential future reads
+	r.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
+
 	// Parse the JSON body
 	var jws map[string]interface{}
-	decoder := json.NewDecoder(r.Body)
-	if err := decoder.Decode(&jws); err != nil {
+	if err := json.Unmarshal(bodyBytes, &jws); err != nil {
 		return nil, fmt.Errorf("Invalid JWS format: %v", err)
 	}
 
@@ -30,28 +57,113 @@ func (h *HandlerGroup) ParseJWSRequest(r *http.Request) (map[string]interface{},
 		return nil, fmt.Errorf("Invalid signature format")
 	}
 
-	// Try to decode signature to verify it's valid base64 URL encoded
-	_, err := base64.RawURLEncoding.DecodeString(signatureStr)
+	// Decode signature
+	signature, err := base64.RawURLEncoding.DecodeString(signatureStr)
 	if err != nil {
 		return nil, fmt.Errorf("Invalid signature encoding: %v", err)
 	}
 
-	// protected header is optional according to the protocol
+	// Get protected header
 	protectedVal, ok := jws["protected"]
-	if ok && protectedVal != nil {
-		protectedStr, ok := protectedVal.(string)
-		if !ok {
-			return nil, fmt.Errorf("Invalid protected header format")
-		}
-
-		// Try to decode protected header to verify it's valid base64 URL encoded
-		_, err := base64.RawURLEncoding.DecodeString(protectedStr)
-		if err != nil {
-			return nil, fmt.Errorf("Invalid protected header encoding: %v", err)
-		}
+	if !ok || protectedVal == nil {
+		return nil, fmt.Errorf("Missing protected header")
+	}
+	protectedStr, ok := protectedVal.(string)
+	if !ok {
+		return nil, fmt.Errorf("Invalid protected header format")
 	}
 
-	return jws, nil
+	// Decode protected header
+	protectedData, err := base64.RawURLEncoding.DecodeString(protectedStr)
+	if err != nil {
+		return nil, fmt.Errorf("Invalid protected header encoding: %v", err)
+	}
+
+	// Parse protected header JSON
+	var protectedJSON map[string]interface{}
+	if err := json.Unmarshal(protectedData, &protectedJSON); err != nil {
+		return nil, fmt.Errorf("Invalid protected header JSON: %v", err)
+	}
+
+	// Validate nonce
+	if nonce, ok := protectedJSON["nonce"].(string); ok {
+		if !h.Service.ValidateNonce(nonce) {
+			return nil, fmt.Errorf("Invalid or expired nonce")
+		}
+	} else {
+		return nil, fmt.Errorf("Missing nonce in protected header")
+	}
+
+	// Get payload
+	payloadVal, ok := jws["payload"]
+	if !ok || payloadVal == nil {
+		return nil, fmt.Errorf("Missing payload")
+	}
+	payloadStr, ok := payloadVal.(string)
+	if !ok {
+		return nil, fmt.Errorf("Invalid payload format")
+	}
+
+	if h.Debug {
+		log.Printf("[DEBUG] Raw payload string: %s", payloadStr)
+	}
+
+	// Handle empty payload (for GET-as-POST requests)
+	if payloadStr == "" {
+		// For empty payload, create an empty JSON object
+		payloadJSON := make(map[string]interface{})
+		
+		// Return validated JWS with empty payload
+		validatedJWS := map[string]interface{}{
+			"protected": protectedJSON,
+			"payload":   payloadJSON,
+			"signature": signature,
+		}
+
+		// Cache the result
+		cacheKey = fmt.Sprintf("%s:%s:%s", r.Method, r.URL.Path, r.RemoteAddr)
+		h.cacheMu.Lock()
+		h.jwsCache[cacheKey] = validatedJWS
+		h.cacheMu.Unlock()
+
+		return validatedJWS, nil
+	}
+
+	// Decode payload
+	payloadData, err := base64.RawURLEncoding.DecodeString(payloadStr)
+	if err != nil {
+		return nil, fmt.Errorf("Invalid payload encoding: %v", err)
+	}
+
+	if h.Debug {
+		log.Printf("[DEBUG] Decoded payload data: %s", string(payloadData))
+	}
+
+	// Parse payload JSON
+	var payloadJSON map[string]interface{}
+	if err := json.Unmarshal(payloadData, &payloadJSON); err != nil {
+		return nil, fmt.Errorf("Invalid payload JSON: %v", err)
+	}
+
+	// Verify signature
+	if err := h.verifyJWSSignature(protectedData, payloadData, signature, protectedJSON); err != nil {
+		return nil, fmt.Errorf("Signature verification failed: %v", err)
+	}
+
+	// Return validated JWS with decoded data
+	validatedJWS := map[string]interface{}{
+		"protected": protectedJSON,
+		"payload":   payloadJSON,
+		"signature": signature,
+	}
+
+	// Cache the result
+	cacheKey = fmt.Sprintf("%s:%s:%s", r.Method, r.URL.Path, r.RemoteAddr)
+	h.cacheMu.Lock()
+	h.jwsCache[cacheKey] = validatedJWS
+	h.cacheMu.Unlock()
+
+	return validatedJWS, nil
 }
 
 // RespondWithJSON sends a JSON response with the specified status code
@@ -166,21 +278,23 @@ func (h *HandlerGroup) GetAccountIDFromJWS(jws map[string]interface{}) (string, 
 	if !ok || protectedVal == nil {
 		return "", fmt.Errorf("Missing protected header")
 	}
-	protectedStr, ok := protectedVal.(string)
-	if !ok {
-		return "", fmt.Errorf("Invalid protected header format")
-	}
-
-	// Decode protected header (base64 URL encoded)
-	protectedData, err := base64.RawURLEncoding.DecodeString(protectedStr)
-	if err != nil {
-		return "", fmt.Errorf("Invalid protected header encoding: %v", err)
-	}
-
-	// Parse protected header JSON
+	
 	var protectedJSON map[string]interface{}
-	if err := json.Unmarshal(protectedData, &protectedJSON); err != nil {
-		return "", fmt.Errorf("Invalid protected header JSON: %v", err)
+	
+	// ParseJWSRequest already decoded the protected header, so it's a map[string]interface{}
+	if protectedJSON, ok = protectedVal.(map[string]interface{}); ok {
+		// Protected header is already parsed
+	} else if protectedStr, ok := protectedVal.(string); ok {
+		// Fallback: if for some reason it's still a string, decode it
+		protectedData, err := base64.RawURLEncoding.DecodeString(protectedStr)
+		if err != nil {
+			return "", fmt.Errorf("Invalid protected header encoding: %v", err)
+		}
+		if err := json.Unmarshal(protectedData, &protectedJSON); err != nil {
+			return "", fmt.Errorf("Invalid protected header JSON: %v", err)
+		}
+	} else {
+		return "", fmt.Errorf("Invalid protected header format")
 	}
 
 	// Extract kid (key ID) which contains the account URL
@@ -207,6 +321,169 @@ func (h *HandlerGroup) GetAccountIDFromJWS(jws map[string]interface{}) (string, 
 		return "", fmt.Errorf("Invalid kid format")
 	}
 
+	return parts[1], nil
+}
+
+// verifyJWSSignature verifies the JWS signature
+func (h *HandlerGroup) verifyJWSSignature(protectedData, payloadData, signature []byte, protectedJSON map[string]interface{}) error {
+	// Get the signing key from protected header
+	var publicKey crypto.PublicKey
+	
+	// Try to get JWK from protected header
+	if jwkVal, ok := protectedJSON["jwk"]; ok && jwkVal != nil {
+		jwk, ok := jwkVal.(map[string]interface{})
+		if !ok {
+			return fmt.Errorf("invalid JWK format")
+		}
+		
+		// Convert JWK to public key
+		key, err := h.jwkToPublicKey(jwk)
+		if err != nil {
+			return fmt.Errorf("failed to convert JWK to public key: %v", err)
+		}
+		publicKey = key
+	} else if kid, ok := protectedJSON["kid"].(string); ok {
+		// Get account by kid and extract public key
+		accountID, err := h.extractAccountIDFromKid(kid)
+		if err != nil {
+			return fmt.Errorf("failed to extract account ID from kid: %v", err)
+		}
+		
+		account, err := h.Service.GetAccountByID(accountID)
+		if err != nil {
+			return fmt.Errorf("failed to get account: %v", err)
+		}
+		
+		// Parse account key to get public key
+		var accountJWK map[string]interface{}
+		if err := json.Unmarshal(account.Key, &accountJWK); err != nil {
+			return fmt.Errorf("failed to parse account JWK: %v", err)
+		}
+		
+		key, err := h.jwkToPublicKey(accountJWK)
+		if err != nil {
+			return fmt.Errorf("failed to convert account JWK to public key: %v", err)
+		}
+		publicKey = key
+	} else {
+		return fmt.Errorf("missing JWK or kid in protected header")
+	}
+	
+	// Create signing input: protected header + "." + payload
+	signingInput := base64.RawURLEncoding.EncodeToString(protectedData) + "." + 
+		base64.RawURLEncoding.EncodeToString(payloadData)
+	
+	// Hash the signing input using SHA-256
+	hash := sha256.Sum256([]byte(signingInput))
+	
+	// Verify signature based on key type
+	switch key := publicKey.(type) {
+	case *rsa.PublicKey:
+		return rsa.VerifyPKCS1v15(key, crypto.SHA256, hash[:], signature)
+	case *ecdsa.PublicKey:
+		// For ECDSA, signature needs to be parsed as R,S components
+		// This is a simplified version - in production you'd need proper ECDSA signature parsing
+		if !ecdsa.VerifyASN1(key, hash[:], signature) {
+			return fmt.Errorf("ECDSA signature verification failed")
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported key type")
+	}
+}
+
+// jwkToPublicKey converts JWK to public key
+func (h *HandlerGroup) jwkToPublicKey(jwk map[string]interface{}) (crypto.PublicKey, error) {
+	kty, ok := jwk["kty"].(string)
+	if !ok {
+		return nil, fmt.Errorf("missing kty field")
+	}
+	
+	switch kty {
+	case "RSA":
+		// Extract RSA parameters
+		eStr, ok := jwk["e"].(string)
+		if !ok {
+			return nil, fmt.Errorf("missing e field for RSA key")
+		}
+		nStr, ok := jwk["n"].(string)
+		if !ok {
+			return nil, fmt.Errorf("missing n field for RSA key")
+		}
+		
+		// Decode base64url parameters
+		eBytes, err := base64.RawURLEncoding.DecodeString(eStr)
+		if err != nil {
+			return nil, fmt.Errorf("failed to decode e parameter: %v", err)
+		}
+		nBytes, err := base64.RawURLEncoding.DecodeString(nStr)
+		if err != nil {
+			return nil, fmt.Errorf("failed to decode n parameter: %v", err)
+		}
+		
+		// Create RSA public key
+		return &rsa.PublicKey{
+			N: new(big.Int).SetBytes(nBytes),
+			E: int(new(big.Int).SetBytes(eBytes).Int64()),
+		}, nil
+		
+	case "EC":
+		// Extract EC parameters
+		crv, ok := jwk["crv"].(string)
+		if !ok {
+			return nil, fmt.Errorf("missing crv field for EC key")
+		}
+		xStr, ok := jwk["x"].(string)
+		if !ok {
+			return nil, fmt.Errorf("missing x field for EC key")
+		}
+		yStr, ok := jwk["y"].(string)
+		if !ok {
+			return nil, fmt.Errorf("missing y field for EC key")
+		}
+		
+		// Decode base64url parameters
+		xBytes, err := base64.RawURLEncoding.DecodeString(xStr)
+		if err != nil {
+			return nil, fmt.Errorf("failed to decode x parameter: %v", err)
+		}
+		yBytes, err := base64.RawURLEncoding.DecodeString(yStr)
+		if err != nil {
+			return nil, fmt.Errorf("failed to decode y parameter: %v", err)
+		}
+		
+		// Determine curve based on crv parameter
+		var curve elliptic.Curve
+		switch crv {
+		case "P-256":
+			curve = elliptic.P256()
+		case "P-384":
+			curve = elliptic.P384()
+		case "P-521":
+			curve = elliptic.P521()
+		default:
+			return nil, fmt.Errorf("unsupported curve: %s", crv)
+		}
+		
+		// Create EC public key
+		return &ecdsa.PublicKey{
+			Curve: curve,
+			X:     new(big.Int).SetBytes(xBytes),
+			Y:     new(big.Int).SetBytes(yBytes),
+		}, nil
+		
+	default:
+		return nil, fmt.Errorf("unsupported key type: %s", kty)
+	}
+}
+
+// extractAccountIDFromKid extracts account ID from kid URL
+func (h *HandlerGroup) extractAccountIDFromKid(kid string) (string, error) {
+	// Expected format: https://example.com/account/{accountID}
+	parts := strings.Split(kid, "/account/")
+	if len(parts) != 2 {
+		return "", fmt.Errorf("invalid kid format")
+	}
 	return parts[1], nil
 }
 

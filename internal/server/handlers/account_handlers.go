@@ -217,10 +217,35 @@ func (h *HandlerGroup) HandleNewAccount(w http.ResponseWriter, r *http.Request) 
 		log.Printf("[DEBUG] Request URL: %s", r.URL.String())
 		log.Printf("[DEBUG] Request method: %s", r.Method)
 		log.Printf("[DEBUG] Request headers: %v", r.Header)
+		// Log entire JWS for debugging
+		jwsJSON, _ := json.MarshalIndent(jws, "", "  ")
+		log.Printf("[DEBUG] Full JWS: %s", string(jwsJSON))
 		// Log JWS payload in a pretty format
 		if payload, ok := jws["payload"]; ok {
 			payloadJSON, _ := json.MarshalIndent(payload, "", "  ")
 			log.Printf("[DEBUG] JWS payload: %s", string(payloadJSON))
+		}
+		// Log protected header if available
+	if protected, ok := jws["protected"]; ok {
+		log.Printf("[DEBUG] Protected header (raw): %v", protected)
+		if protectedStr, ok := protected.(string); ok {
+			if protectedData, err := base64.RawURLEncoding.DecodeString(protectedStr); err == nil {
+				var protectedJSON map[string]interface{}
+				if err := json.Unmarshal(protectedData, &protectedJSON); err == nil {
+					protectedJSONStr, _ := json.MarshalIndent(protectedJSON, "", "  ")
+					log.Printf("[DEBUG] Protected header (decoded): %s", string(protectedJSONStr))
+					// Check if JWK is in the decoded protected header
+					if jwkVal, ok := protectedJSON["jwk"]; ok && jwkVal != nil {
+						log.Printf("[DEBUG] JWK found in decoded protected header: %v", jwkVal)
+					} else {
+						log.Printf("[DEBUG] No JWK found in decoded protected header")
+					}
+				} else {
+					log.Printf("[DEBUG] Failed to unmarshal protected header: %v", err)
+				}
+			} else {
+				log.Printf("[DEBUG] Failed to decode protected header: %v", err)
+			}
 		}
 	}
 
@@ -255,6 +280,9 @@ func (h *HandlerGroup) HandleNewAccount(w http.ResponseWriter, r *http.Request) 
 		jwkMap, ok := jwkVal.(map[string]interface{})
 		if ok {
 			jwk = jwkMap
+			if h.Debug {
+				log.Printf("[DEBUG] JWK found in payload: %v", jwk)
+			}
 		}
 	}
 
@@ -262,20 +290,67 @@ func (h *HandlerGroup) HandleNewAccount(w http.ResponseWriter, r *http.Request) 
 	if jwk == nil {
 		protectedVal, ok := jws["protected"]
 		if ok && protectedVal != nil {
-			protectedStr, ok := protectedVal.(string)
-			if ok {
-				// Decode protected header (base64 URL encoded)
+			if h.Debug {
+				log.Printf("[DEBUG] Trying to extract JWK from protected header")
+			}
+			
+			// ParseJWSRequest already decoded the protected header, so it's a map[string]interface{}
+			if protectedJSON, ok := protectedVal.(map[string]interface{}); ok {
+				if h.Debug {
+					protectedJSONStr, _ := json.MarshalIndent(protectedJSON, "", "  ")
+					log.Printf("[DEBUG] Protected header (already decoded): %s", string(protectedJSONStr))
+				}
+				if jwkVal, ok := protectedJSON["jwk"]; ok && jwkVal != nil {
+					if jwkMap, ok := jwkVal.(map[string]interface{}); ok {
+						jwk = jwkMap
+						if h.Debug {
+							log.Printf("[DEBUG] JWK found in protected header: %v", jwk)
+						}
+					}
+				} else {
+					if h.Debug {
+						log.Printf("[DEBUG] No JWK found in protected header")
+					}
+				}
+			} else if protectedStr, ok := protectedVal.(string); ok {
+				// Fallback: if for some reason it's still a string, decode it
+				if h.Debug {
+					log.Printf("[DEBUG] Protected header is still a string, decoding...")
+				}
 				protectedData, err := base64.RawURLEncoding.DecodeString(protectedStr)
 				if err == nil {
 					var protectedJSON map[string]interface{}
 					if err := json.Unmarshal(protectedData, &protectedJSON); err == nil {
+						if h.Debug {
+							protectedJSONStr, _ := json.MarshalIndent(protectedJSON, "", "  ")
+							log.Printf("[DEBUG] Protected header decoded: %s", string(protectedJSONStr))
+						}
 						if jwkVal, ok := protectedJSON["jwk"]; ok && jwkVal != nil {
 							if jwkMap, ok := jwkVal.(map[string]interface{}); ok {
 								jwk = jwkMap
+								if h.Debug {
+									log.Printf("[DEBUG] JWK found in protected header: %v", jwk)
+								}
+							}
+						} else {
+							if h.Debug {
+								log.Printf("[DEBUG] No JWK found in protected header")
 							}
 						}
+					} else {
+						if h.Debug {
+							log.Printf("[DEBUG] Failed to unmarshal protected header: %v", err)
+						}
+					}
+				} else {
+					if h.Debug {
+						log.Printf("[DEBUG] Failed to decode protected header: %v", err)
 					}
 				}
+			}
+		} else {
+			if h.Debug {
+				log.Printf("[DEBUG] No protected header found in JWS")
 			}
 		}
 	}
@@ -284,6 +359,10 @@ func (h *HandlerGroup) HandleNewAccount(w http.ResponseWriter, r *http.Request) 
 	if jwk == nil {
 		h.HandleError(w, http.StatusBadRequest, "Missing or invalid JWK")
 		return
+	}
+
+	if h.Debug {
+		log.Printf("[DEBUG] JWK validation successful: %v", jwk)
 	}
 	contact := []string{}
 	if contactVal, ok := payload["contact"]; ok && contactVal != nil {
@@ -483,5 +562,6 @@ func (h *HandlerGroup) HandleNewAccount(w http.ResponseWriter, r *http.Request) 
 
 	// The function ends here as all possible code paths already handle their own responses
 
+}
 
 }

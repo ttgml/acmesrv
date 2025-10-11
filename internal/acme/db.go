@@ -189,7 +189,7 @@ func (db *Database) GetOrderByID(id string) (*Order, error) {
 
 	if err := row.Scan(&order.ID, &order.AccountID, &order.Status, &identifiersJSON, &order.NotBefore, &order.NotAfter, &order.CertURL); err != nil {
 		if err == sql.ErrNoRows {
-			return nil, nil
+			return nil, errors.New("order not found")
 		}
 		return nil, fmt.Errorf("failed to get order: %v", err)
 	}
@@ -232,12 +232,36 @@ func (db *Database) GetChallengeByID(id string) (*Challenge, error) {
 
 	if err := row.Scan(&challenge.ID, &challenge.OrderID, &challenge.Type, &challenge.Token, &challenge.Status, &challenge.ValidatedAt); err != nil {
 		if err == sql.ErrNoRows {
-			return nil, nil
+			return nil, errors.New("challenge not found")
 		}
 		return nil, fmt.Errorf("failed to get challenge: %v", err)
 	}
 
 	return challenge, nil
+}
+
+// GetChallengesByOrderID 根据订单ID获取所有挑战
+func (db *Database) GetChallengesByOrderID(orderID string) ([]*Challenge, error) {
+	rows, err := db.DB.Query("SELECT id, order_id, type, token, status, validated_at FROM challenges WHERE order_id = ?", orderID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query challenges: %v", err)
+	}
+	defer rows.Close()
+
+	var challenges []*Challenge
+	for rows.Next() {
+		challenge := &Challenge{}
+		if err := rows.Scan(&challenge.ID, &challenge.OrderID, &challenge.Type, &challenge.Token, &challenge.Status, &challenge.ValidatedAt); err != nil {
+			return nil, fmt.Errorf("failed to scan challenge: %v", err)
+		}
+		challenges = append(challenges, challenge)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating challenges: %v", err)
+	}
+
+	return challenges, nil
 }
 
 // Close 关闭数据库连接

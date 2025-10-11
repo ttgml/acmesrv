@@ -2,3 +2,9 @@ ca.pem
 ca.key
 acmesrv
 *.db
+certbot-*
+certs
+*_test.json
+*.sh
+test_jws.json
+.DS_Store
