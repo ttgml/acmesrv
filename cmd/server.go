@@ -42,7 +42,13 @@ and issues certificates using the specified CA certificate and private key.`,
 				log.Printf("Warning: Failed to close database: %v", err)
 			}
 		}()
-		log.Printf("Using database: %s\n", dbPath)
+		
+		// 提供更友好的数据库状态提示
+		if db.IsNewDatabase() {
+			log.Printf("✨ Initialized new database: %s\n", dbPath)
+		} else {
+			log.Printf("Using existing database: %s\n", dbPath)
+		}
 
 		// Initialize ACME service
 		acmeService := acme.NewService(ca, skipHTTP01, skipDNS01, db)

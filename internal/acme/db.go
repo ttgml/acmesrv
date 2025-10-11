@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -12,23 +13,23 @@ import (
 
 // Database 封装SQLite3数据库操作
 type Database struct {
-	DB *sql.DB
+	DB          *sql.DB
+	isNewDatabase bool
 }
 
 // NewDatabase 创建并初始化数据库连接
 func NewDatabase(dbPath string) (*Database, error) {
 	var db *sql.DB
 	var err error
+	var isNewDatabase bool
 
-	// 如果提供了数据库路径，则使用文件数据库；否则使用内存数据库
-	if dbPath != "" {
-		// 连接到文件数据库
-		db, err = sql.Open("sqlite3", dbPath)
-	} else {
-		// 使用内存数据库
-		db, err = sql.Open("sqlite3", ":memory:")
+	// 检查数据库文件是否存在
+	if _, statErr := os.Stat(dbPath); os.IsNotExist(statErr) {
+		isNewDatabase = true
 	}
-
+	
+	// 连接到文件数据库
+	db, err = sql.Open("sqlite3", dbPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %v", err)
 	}
@@ -39,7 +40,7 @@ func NewDatabase(dbPath string) (*Database, error) {
 	}
 
 	// 初始化数据库表
-	database := &Database{DB: db}
+	database := &Database{DB: db, isNewDatabase: isNewDatabase}
 	if err := database.initTables(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("failed to initialize tables: %v", err)
@@ -118,6 +119,11 @@ func (db *Database) initTables() error {
 	}
 
 	return nil
+}
+
+// IsNewDatabase 返回是否是新创建的数据库
+func (db *Database) IsNewDatabase() bool {
+	return db.isNewDatabase
 }
 
 // Certificate represents a stored certificate

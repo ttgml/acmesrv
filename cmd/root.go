@@ -27,6 +27,9 @@ that can issue certificates using a specified CA certificate and private key.`,
 	// Uncomment the following line if your bare application
 	// has an action associated with it:
 	// Run: func(cmd *cobra.Command, args []string) { },
+	CompletionOptions: cobra.CompletionOptions{
+		DisableDefaultCmd: true, // 禁用默认的completion命令
+	},
 }
 
 // Execute adds all child commands to the root command and sets flags appropriately.
@@ -55,7 +58,7 @@ func init() {
 	rootCmd.PersistentFlags().IntVar(&port, "port", 8080, "Port to listen on")
 	rootCmd.PersistentFlags().BoolVar(&skipHTTP01, "skip-http01", false, "Skip HTTP-01 validation")
 	rootCmd.PersistentFlags().BoolVar(&skipDNS01, "skip-dns01", false, "Skip DNS-01 validation")
-	rootCmd.PersistentFlags().StringVar(&dbPath, "db-path", "./acme.db", "Path to SQLite3 database file. Default is ./acme.db.")
+	rootCmd.PersistentFlags().StringVar(&dbPath, "db-path", "./acme.db", "Path to SQLite3 database file")
 	rootCmd.PersistentFlags().BoolVar(&debug, "debug", false, "Enable debug logging")
 
 	// Cobra also supports local flags, which will only run
