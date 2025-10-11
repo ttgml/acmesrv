@@ -15,6 +15,7 @@ type Service interface {
 	GetAccountByID(id string) (*acme.Account, error)
 	GetOrderByID(id string) (*acme.Order, error)
 	GetCertificateByID(id string) (*acme.Certificate, error)
+	GetCertificateBySerialNumber(serialNumber string) (*acme.Certificate, error)
 	NewAccount(jwk map[string]interface{}, contact []string, termsAgreed bool) (*acme.Account, error)
 	UpdateAccount(id string, updates map[string]interface{}) (*acme.Account, error)
 	UpdateAccountKey(accountID string, newJWK map[string]interface{}) error

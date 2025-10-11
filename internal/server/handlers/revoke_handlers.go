@@ -1,10 +1,12 @@
 package handlers
 
 import (
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"log"
 	"net/http"
+	"reflect"
 )
 
 // HandleRevokeCert handles the ACME certificate revocation endpoint
@@ -21,11 +23,19 @@ func (h *HandlerGroup) HandleRevokeCert(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Extract account ID from JWS
+	// Extract account ID from JWS (try account key first)
 	accountID, err := h.GetAccountIDFromJWS(jws)
 	if err != nil {
-		h.HandleError(w, http.StatusUnauthorized, err.Error())
-		return
+		// If account key lookup fails, this might be a certificate key revocation
+		// We'll handle this case below by checking if the signing key matches the certificate
+		if h.Debug {
+			log.Printf("[DEBUG] Account key lookup failed: %v", err)
+			log.Printf("[DEBUG] This might be a certificate key revocation request")
+		}
+	} else {
+		if h.Debug {
+			log.Printf("[DEBUG] Account key lookup succeeded: %s", accountID)
+		}
 	}
 
 	// Get payload
@@ -71,32 +81,163 @@ func (h *HandlerGroup) HandleRevokeCert(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
+	// Determine the revocation method and validate authorization
+	var revocationAccountID string
+
+	if accountID != "" {
+		// Account key revocation - use the account ID directly
+		revocationAccountID = accountID
+		if h.Debug {
+			log.Printf("[DEBUG] Using account key revocation for account: %s", accountID)
+		}
+	} else {
+		// Certificate key revocation - need to validate that the signing key matches the certificate
+		if h.Debug {
+			log.Printf("[DEBUG] Attempting certificate key revocation")
+		}
+
+		// Parse the certificate to get the public key
+		cert, err := x509.ParseCertificate(certData)
+		if err != nil {
+			h.HandleError(w, http.StatusBadRequest, "Invalid certificate data: "+err.Error())
+			return
+		}
+
+		// Get the signing key from the JWS
+		protectedVal, ok := jws["protected"]
+		if !ok {
+			h.HandleError(w, http.StatusBadRequest, "Missing protected header")
+			return
+		}
+
+		protectedJSON, ok := protectedVal.(map[string]interface{})
+		if !ok {
+			h.HandleError(w, http.StatusBadRequest, "Invalid protected header format")
+			return
+		}
+
+		// Get JWK from protected header
+		jwkVal, ok := protectedJSON["jwk"]
+		if !ok {
+			h.HandleError(w, http.StatusBadRequest, "Certificate key revocation requires JWK in protected header")
+			return
+		}
+
+		jwk, ok := jwkVal.(map[string]interface{})
+		if !ok {
+			h.HandleError(w, http.StatusBadRequest, "Invalid JWK format")
+			return
+		}
+
+		// Convert JWK to public key
+		signingKey, err := h.jwkToPublicKey(jwk)
+		if err != nil {
+			h.HandleError(w, http.StatusBadRequest, "Failed to convert JWK to public key: "+err.Error())
+			return
+		}
+
+		// Compare the signing key with the certificate's public key
+		if !h.publicKeysEqual(signingKey, cert.PublicKey) {
+			h.HandleError(w, http.StatusUnauthorized, "Signing key does not match certificate key")
+			return
+		}
+
+		// For certificate key revocation, we need to find the account that issued this certificate
+		// We do this by looking up the certificate in our database to find the order and account
+		if h.Debug {
+			log.Printf("[DEBUG] Looking up certificate in database to find issuing account")
+		}
+		
+		// Use the already parsed certificate to get serial number
+		
+		serialNumber := cert.SerialNumber.String()
+		
+		// Get certificate from database by serial number
+		dbCert, err := h.Service.GetCertificateBySerialNumber(serialNumber)
+		if err != nil {
+			if h.Debug {
+				log.Printf("[DEBUG] Certificate not found in database: %v", err)
+			}
+			h.HandleError(w, http.StatusBadRequest, "Certificate was not issued by this CA")
+			return
+		}
+		
+		// Get the order associated with this certificate
+		order, err := h.Service.GetOrderByID(dbCert.OrderID)
+		if err != nil {
+			if h.Debug {
+				log.Printf("[DEBUG] Order not found for certificate: %v", err)
+			}
+			h.HandleError(w, http.StatusInternalServerError, "Failed to find order for certificate")
+			return
+		}
+		
+		// Use the account ID from the order
+		revocationAccountID = order.AccountID
+		if h.Debug {
+			log.Printf("[DEBUG] Certificate key revocation validated successfully, issuing account: %s", revocationAccountID)
+		}
+	}
+
 	// Revoke the certificate
-	if err := h.Service.RevokeCertificate(accountID, certData, reason); err != nil {
+	if h.Debug {
+		log.Printf("[DEBUG] About to call RevokeCertificate with accountID: %s", revocationAccountID)
+	}
+	if err := h.Service.RevokeCertificate(revocationAccountID, certData, reason); err != nil {
 		// Handle specific error cases
+		if h.Debug {
+			log.Printf("[DEBUG] RevokeCertificate failed with error: %v", err)
+		}
 		switch err.Error() {
 		case "certificate already revoked":
-			h.HandleError(w, http.StatusBadRequest, "Certificate already revoked")
+			// According to RFC 8555, if the certificate is already revoked, we should return 200 OK
+			// This is because the client requested revocation and the certificate is indeed revoked
+			if h.Debug {
+				log.Printf("[DEBUG] Certificate is already revoked, returning 200 OK per RFC 8555")
+			}
+			// Generate new nonce and return success
+			nonce := h.Service.NewNonce()
+			w.Header().Set("Replay-Nonce", nonce)
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte("{}"))
+			return
 		case "certificate was not issued by this CA":
 			h.HandleError(w, http.StatusBadRequest, "Certificate was not issued by this CA")
+			return
 		case "account does not have authority to revoke this certificate":
 			h.HandleError(w, http.StatusUnauthorized, "Account does not have authority to revoke this certificate")
+			return
 		default:
 			if h.Debug {
 				log.Printf("[ERROR] Certificate revocation failed: %v", err)
 			}
 			h.HandleError(w, http.StatusInternalServerError, "Certificate revocation failed")
+			return
 		}
-		return
+	}
+	
+	if h.Debug {
+		log.Printf("[DEBUG] RevokeCertificate succeeded")
 	}
 
 	// Generate new nonce
 	nonce := h.Service.NewNonce()
 	w.Header().Set("Replay-Nonce", nonce)
 
+	if h.Debug {
+		log.Printf("[DEBUG] Certificate revocation successful, returning 200 OK")
+	}
+
 	// Return success response (200 OK)
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte("{}"))
+}
+
+// publicKeysEqual compares two public keys for equality
+func (h *HandlerGroup) publicKeysEqual(key1, key2 interface{}) bool {
+	// Use reflect.DeepEqual for comprehensive comparison
+	// This works for both RSA and ECDSA public keys
+	return reflect.DeepEqual(key1, key2)
 }
 
 // Revocation reason codes according to RFC 5280
@@ -104,11 +245,11 @@ const (
 	RevocationReasonUnspecified          = 0
 	RevocationReasonKeyCompromise        = 1
 	RevocationReasonCACompromise         = 2
-	RevocationReasonAffiliationChanged    = 3
+	RevocationReasonAffiliationChanged   = 3
 	RevocationReasonSuperseded           = 4
 	RevocationReasonCessationOfOperation = 5
 	RevocationReasonCertificateHold      = 6
 	RevocationReasonRemoveFromCRL        = 8
 	RevocationReasonPrivilegeWithdrawn   = 9
-	RevocationReasonAACompromise        = 10
+	RevocationReasonAACompromise         = 10
 )

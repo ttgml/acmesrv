@@ -8,3 +8,7 @@ certs
 *.sh
 test_jws.json
 .DS_Store
+.lego
+lego-test
+acmesh-*
+CERTBOT*

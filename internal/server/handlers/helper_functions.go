@@ -23,7 +23,7 @@ import (
 func (h *HandlerGroup) ParseJWSRequest(r *http.Request) (map[string]interface{}, error) {
 	// Create a cache key based on request signature
 	cacheKey := fmt.Sprintf("%s:%s:%s", r.Method, r.URL.Path, r.RemoteAddr)
-	
+
 	// Check cache first
 	h.cacheMu.RLock()
 	if cachedJWS, ok := h.jwsCache[cacheKey]; ok {
@@ -37,7 +37,7 @@ func (h *HandlerGroup) ParseJWSRequest(r *http.Request) (map[string]interface{},
 	if err != nil {
 		return nil, fmt.Errorf("Failed to read request body: %v", err)
 	}
-	
+
 	// Restore body for potential future reads
 	r.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
 
@@ -112,7 +112,7 @@ func (h *HandlerGroup) ParseJWSRequest(r *http.Request) (map[string]interface{},
 	if payloadStr == "" {
 		// For empty payload, create an empty JSON object
 		payloadJSON := make(map[string]interface{})
-		
+
 		// Return validated JWS with empty payload
 		validatedJWS := map[string]interface{}{
 			"protected": protectedJSON,
@@ -202,7 +202,7 @@ func (h *HandlerGroup) HandleError(w http.ResponseWriter, statusCode int, messag
 		"detail": message,
 	}
 
-	// Adjust error type based on status code
+	// Adjust error type based on status code and message
 	switch statusCode {
 	case http.StatusNotFound:
 		errorResponse["type"] = "urn:ietf:params:acme:error:malformed"
@@ -210,6 +210,11 @@ func (h *HandlerGroup) HandleError(w http.ResponseWriter, statusCode int, messag
 		errorResponse["type"] = "urn:ietf:params:acme:error:unauthorized"
 	case http.StatusConflict:
 		errorResponse["type"] = "urn:ietf:params:acme:error:malformed"
+	case http.StatusBadRequest:
+		// Special case for certificate already revoked
+		if message == "Certificate already revoked" {
+			errorResponse["type"] = "urn:ietf:params:acme:error:alreadyRevoked"
+		}
 	}
 
 	// Encode error response to JSON
@@ -298,9 +303,9 @@ func (h *HandlerGroup) GetAccountIDFromJWS(jws map[string]interface{}) (string, 
 	if !ok || protectedVal == nil {
 		return "", fmt.Errorf("Missing protected header")
 	}
-	
+
 	var protectedJSON map[string]interface{}
-	
+
 	// ParseJWSRequest already decoded the protected header, so it's a map[string]interface{}
 	if protectedJSON, ok = protectedVal.(map[string]interface{}); ok {
 		// Protected header is already parsed
@@ -348,14 +353,14 @@ func (h *HandlerGroup) GetAccountIDFromJWS(jws map[string]interface{}) (string, 
 func (h *HandlerGroup) verifyJWSSignature(protectedData, payloadData, signature []byte, protectedJSON map[string]interface{}) error {
 	// Get the signing key from protected header
 	var publicKey crypto.PublicKey
-	
+
 	// Try to get JWK from protected header
 	if jwkVal, ok := protectedJSON["jwk"]; ok && jwkVal != nil {
 		jwk, ok := jwkVal.(map[string]interface{})
 		if !ok {
 			return fmt.Errorf("invalid JWK format")
 		}
-		
+
 		// Convert JWK to public key
 		key, err := h.jwkToPublicKey(jwk)
 		if err != nil {
@@ -368,18 +373,18 @@ func (h *HandlerGroup) verifyJWSSignature(protectedData, payloadData, signature 
 		if err != nil {
 			return fmt.Errorf("failed to extract account ID from kid: %v", err)
 		}
-		
+
 		account, err := h.Service.GetAccountByID(accountID)
 		if err != nil {
 			return fmt.Errorf("failed to get account: %v", err)
 		}
-		
+
 		// Parse account key to get public key
 		var accountJWK map[string]interface{}
 		if err := json.Unmarshal(account.Key, &accountJWK); err != nil {
 			return fmt.Errorf("failed to parse account JWK: %v", err)
 		}
-		
+
 		key, err := h.jwkToPublicKey(accountJWK)
 		if err != nil {
 			return fmt.Errorf("failed to convert account JWK to public key: %v", err)
@@ -388,22 +393,32 @@ func (h *HandlerGroup) verifyJWSSignature(protectedData, payloadData, signature 
 	} else {
 		return fmt.Errorf("missing JWK or kid in protected header")
 	}
-	
+
 	// Create signing input: protected header + "." + payload
-	signingInput := base64.RawURLEncoding.EncodeToString(protectedData) + "." + 
+	signingInput := base64.RawURLEncoding.EncodeToString(protectedData) + "." +
 		base64.RawURLEncoding.EncodeToString(payloadData)
-	
+
 	// Hash the signing input using SHA-256
 	hash := sha256.Sum256([]byte(signingInput))
-	
+
 	// Verify signature based on key type
 	switch key := publicKey.(type) {
 	case *rsa.PublicKey:
 		return rsa.VerifyPKCS1v15(key, crypto.SHA256, hash[:], signature)
 	case *ecdsa.PublicKey:
-		// For ECDSA, signature needs to be parsed as R,S components
-		// This is a simplified version - in production you'd need proper ECDSA signature parsing
-		if !ecdsa.VerifyASN1(key, hash[:], signature) {
+		// For ECDSA in JWS, signature format is R||S (P1363 format), not ASN.1 DER
+		// Each component should be curve size in bytes
+		curveSize := (key.Curve.Params().BitSize + 7) / 8
+		if len(signature) != 2*curveSize {
+			return fmt.Errorf("invalid ECDSA signature length: got %d, expected %d", len(signature), 2*curveSize)
+		}
+
+		// Split signature into R and S components
+		r := new(big.Int).SetBytes(signature[:curveSize])
+		s := new(big.Int).SetBytes(signature[curveSize:])
+
+		// Verify signature using ECDSA
+		if !ecdsa.Verify(key, hash[:], r, s) {
 			return fmt.Errorf("ECDSA signature verification failed")
 		}
 		return nil
@@ -418,7 +433,7 @@ func (h *HandlerGroup) jwkToPublicKey(jwk map[string]interface{}) (crypto.Public
 	if !ok {
 		return nil, fmt.Errorf("missing kty field")
 	}
-	
+
 	switch kty {
 	case "RSA":
 		// Extract RSA parameters
@@ -430,7 +445,7 @@ func (h *HandlerGroup) jwkToPublicKey(jwk map[string]interface{}) (crypto.Public
 		if !ok {
 			return nil, fmt.Errorf("missing n field for RSA key")
 		}
-		
+
 		// Decode base64url parameters
 		eBytes, err := base64.RawURLEncoding.DecodeString(eStr)
 		if err != nil {
@@ -440,13 +455,13 @@ func (h *HandlerGroup) jwkToPublicKey(jwk map[string]interface{}) (crypto.Public
 		if err != nil {
 			return nil, fmt.Errorf("failed to decode n parameter: %v", err)
 		}
-		
+
 		// Create RSA public key
 		return &rsa.PublicKey{
 			N: new(big.Int).SetBytes(nBytes),
 			E: int(new(big.Int).SetBytes(eBytes).Int64()),
 		}, nil
-		
+
 	case "EC":
 		// Extract EC parameters
 		crv, ok := jwk["crv"].(string)
@@ -461,7 +476,7 @@ func (h *HandlerGroup) jwkToPublicKey(jwk map[string]interface{}) (crypto.Public
 		if !ok {
 			return nil, fmt.Errorf("missing y field for EC key")
 		}
-		
+
 		// Decode base64url parameters
 		xBytes, err := base64.RawURLEncoding.DecodeString(xStr)
 		if err != nil {
@@ -471,7 +486,7 @@ func (h *HandlerGroup) jwkToPublicKey(jwk map[string]interface{}) (crypto.Public
 		if err != nil {
 			return nil, fmt.Errorf("failed to decode y parameter: %v", err)
 		}
-		
+
 		// Determine curve based on crv parameter
 		var curve elliptic.Curve
 		switch crv {
@@ -484,14 +499,14 @@ func (h *HandlerGroup) jwkToPublicKey(jwk map[string]interface{}) (crypto.Public
 		default:
 			return nil, fmt.Errorf("unsupported curve: %s", crv)
 		}
-		
+
 		// Create EC public key
 		return &ecdsa.PublicKey{
 			Curve: curve,
 			X:     new(big.Int).SetBytes(xBytes),
 			Y:     new(big.Int).SetBytes(yBytes),
 		}, nil
-		
+
 	default:
 		return nil, fmt.Errorf("unsupported key type: %s", kty)
 	}

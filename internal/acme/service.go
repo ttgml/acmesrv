@@ -67,8 +67,6 @@ type Service struct {
 	nonces           map[string]time.Time // Store nonces with expiration time
 	nonceMutex       sync.RWMutex         // Mutex for nonce map access
 	certValidityDays int                  // Certificate validity period in days
-	revokedCerts     map[string]time.Time // Store revoked certificate serial numbers
-	revokeMutex      sync.RWMutex         // Mutex for revoked certs map access
 }
 
 // NewService creates a new ACME service
@@ -80,7 +78,6 @@ func NewService(ca *CA, skipHTTP01, skipDNS01 bool, db *Database) *Service {
 		db:               db,
 		nonces:           make(map[string]time.Time),
 		certValidityDays: 90, // Default to 90 days
-		revokedCerts:     make(map[string]time.Time),
 	}
 }
 
@@ -649,6 +646,19 @@ func (s *Service) GetCertificateByID(id string) (*Certificate, error) {
 	return cert, nil
 }
 
+// GetCertificateBySerialNumber returns a certificate by its serial number
+func (s *Service) GetCertificateBySerialNumber(serialNumber string) (*Certificate, error) {
+	// Get certificate from database by serial number
+	cert, err := s.db.GetCertificateBySerialNumber(serialNumber)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get certificate by serial number: %v", err)
+	}
+	if cert == nil {
+		return nil, errors.New("certificate not found")
+	}
+	return cert, nil
+}
+
 // GetAccountByID returns an account by ID
 func (s *Service) GetAccountByID(id string) (*Account, error) {
 	// Get account from database
@@ -914,11 +924,15 @@ func (s *Service) RevokeCertificate(accountID string, certData []byte, reason in
 
 	// Get serial number as string
 	serialNumber := cert.SerialNumber.String()
+	log.Printf("[DEBUG] RevokeCertificate: Attempting to revoke certificate %s for account %s", serialNumber, accountID)
 
 	// Check if certificate is already revoked by checking database
 	if s.IsCertificateRevoked(serialNumber) {
+		log.Printf("[DEBUG] RevokeCertificate: Certificate %s is already revoked", serialNumber)
 		return errors.New("certificate already revoked")
 	}
+
+	log.Printf("[DEBUG] RevokeCertificate: Certificate %s is not revoked, proceeding with revocation", serialNumber)
 
 	// Verify that the account has authority to revoke this certificate
 	if err := s.verifyRevocationAuthority(accountID, cert); err != nil {
@@ -929,11 +943,6 @@ func (s *Service) RevokeCertificate(accountID string, certData []byte, reason in
 	if err := s.db.RevokeCertificate(serialNumber, reason); err != nil {
 		return fmt.Errorf("failed to revoke certificate in database: %v", err)
 	}
-
-	// Also keep it in memory for fast lookup (optional, can be removed if needed)
-	s.revokeMutex.Lock()
-	s.revokedCerts[serialNumber] = time.Now()
-	s.revokeMutex.Unlock()
 
 	// Log the revocation
 	log.Printf("Certificate revoked: Serial=%s, Reason=%d, Account=%s", serialNumber, reason, accountID)
@@ -968,6 +977,13 @@ func (s *Service) verifyRevocationAuthority(accountID string, cert *x509.Certifi
 		return errors.New("certificate was not issued by this CA")
 	}
 
+	// Special case: certificate key revocation
+	// If the accountID is "certificate-key-revocation", it means the request is using the certificate key
+	// In this case, we allow revocation because possessing the private key proves control
+	if accountID == "certificate-key-revocation" {
+		return nil
+	}
+
 	// Find the order associated with this certificate
 	// We need to search by certificate serial number or other identifying information
 	// For now, we'll check if the account has any orders for the domains in the certificate
@@ -996,52 +1012,22 @@ func (s *Service) verifyRevocationAuthority(accountID string, cert *x509.Certifi
 
 // IsCertificateRevoked checks if a certificate has been revoked
 func (s *Service) IsCertificateRevoked(serialNumber string) bool {
-	// First check memory cache for fast lookup
-	s.revokeMutex.RLock()
-	if _, revoked := s.revokedCerts[serialNumber]; revoked {
-		s.revokeMutex.RUnlock()
-		return true
-	}
-	s.revokeMutex.RUnlock()
-
-	// Check database for persistent revocation status
+	// Check database for revocation status
 	cert, err := s.db.GetCertificateBySerialNumber(serialNumber)
 	if err != nil {
+		log.Printf("[DEBUG] IsCertificateRevoked: Certificate not found for serial %s: %v", serialNumber, err)
 		return false // Certificate not found
 	}
 
+	log.Printf("[DEBUG] IsCertificateRevoked: Certificate %s status = %s", serialNumber, cert.Status)
 	return cert.Status == "revoked"
 }
 
 // StartCleanupRoutine starts a background routine to clean up expired revocations
+// Note: This function is now a no-op since we removed the memory cache
 func (s *Service) StartCleanupRoutine() {
-	go func() {
-		ticker := time.NewTicker(24 * time.Hour) // Run daily
-		defer ticker.Stop()
-
-		for {
-			select {
-			case <-ticker.C:
-				s.CleanupExpiredRevocations()
-				log.Println("Cleaned up expired certificate revocations")
-			}
-		}
-	}()
-}
-
-// CleanupExpiredRevocations removes old revocation entries to prevent memory growth
-func (s *Service) CleanupExpiredRevocations() {
-	s.revokeMutex.Lock()
-	defer s.revokeMutex.Unlock()
-
-	now := time.Now()
-	cutoff := now.AddDate(0, 0, -30) // Keep revocations for 30 days
-
-	for serial, revokedAt := range s.revokedCerts {
-		if revokedAt.Before(cutoff) {
-			delete(s.revokedCerts, serial)
-		}
-	}
+	// Memory cache removed, cleanup not needed
+	log.Println("Cleanup routine started (no-op since memory cache removed)")
 }
 
 func generateRandomString(length int) string {
