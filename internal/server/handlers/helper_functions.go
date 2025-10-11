@@ -264,11 +264,31 @@ func (h *HandlerGroup) GetBaseURL(r *http.Request) string {
 		scheme = "https"
 	}
 
-	// Get host
+	// Get host - 优先使用X-Forwarded-Host
 	host := r.Host
+	if forwardedHost := r.Header.Get("X-Forwarded-Host"); forwardedHost != "" {
+		host = forwardedHost
+	}
 
-	// Return base URL
-	return fmt.Sprintf("%s://%s", scheme, host)
+	// Get port - 处理X-Forwarded-Port
+	port := ""
+	if forwardedPort := r.Header.Get("X-Forwarded-Port"); forwardedPort != "" {
+		// 检查是否需要添加端口（非标准端口）
+		if (scheme == "http" && forwardedPort != "80") || (scheme == "https" && forwardedPort != "443") {
+			port = ":" + forwardedPort
+		}
+	}
+
+	// 构建完整的主机地址
+	fullHost := host + port
+
+	// 从X-Forwarded-Prefix头获取路径前缀（nginx可以设置）
+	if prefix := r.Header.Get("X-Forwarded-Prefix"); prefix != "" {
+		return fmt.Sprintf("%s://%s%s", scheme, fullHost, prefix)
+	}
+
+	// 默认情况：没有前缀
+	return fmt.Sprintf("%s://%s", scheme, fullHost)
 }
 
 // GetAccountIDFromJWS extracts the account ID from a JWS request
