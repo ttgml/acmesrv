@@ -9,7 +9,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"math/big"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -300,14 +304,6 @@ func (s *Service) CreateChallenge(orderID string, challengeType string) (*Challe
 		return nil, errors.New("order not found")
 	}
 
-	// Check if challenge type is allowed
-	if challengeType == "http-01" && s.skipHTTP01 {
-		return nil, errors.New("HTTP-01 validation is skipped")
-	}
-	if challengeType == "dns-01" && s.skipDNS01 {
-		return nil, errors.New("DNS-01 validation is skipped")
-	}
-
 	// Generate challenge ID
 	challengeID := generateRandomString(16)
 	token := generateRandomString(32)
@@ -344,30 +340,148 @@ func (s *Service) performChallengeValidation(challenge *Challenge) error {
 // validateHTTP01Challenge validates an HTTP-01 challenge
 func (s *Service) validateHTTP01Challenge(challenge *Challenge) error {
 	if s.skipHTTP01 {
+		log.Printf("HTTP-01 validation skipped for challenge %s", challenge.ID)
 		return nil // Skip validation if configured
 	}
 
-	// In a real implementation, this would:
-	// 1. Make an HTTP request to the domain
-	// 2. Check if the key authorization is present at the expected URL
-	// 3. Verify the response matches the expected value
+	log.Printf("Performing HTTP-01 validation for challenge %s", challenge.ID)
 	
-	// For now, we'll simulate successful validation
+	// Get the order associated with this challenge
+	order, err := s.db.GetOrderByID(challenge.OrderID)
+	if err != nil || order == nil {
+		return fmt.Errorf("failed to get order for challenge: %v", err)
+	}
+	
+	// Get the account associated with this order
+	account, err := s.db.GetAccountByID(order.AccountID)
+	if err != nil || account == nil {
+		return fmt.Errorf("failed to get account for order: %v", err)
+	}
+	
+	// Parse the account key to get the JWK
+	var jwk map[string]interface{}
+	if err := json.Unmarshal(account.Key, &jwk); err != nil {
+		return fmt.Errorf("failed to parse account JWK: %v", err)
+	}
+	
+	// Generate key authorization
+	keyAuth, err := generateKeyAuthorization(challenge.Token, jwk)
+	if err != nil {
+		return fmt.Errorf("failed to generate key authorization: %v", err)
+	}
+	
+	// Get the domain from the order identifiers
+	if len(order.Identifiers) == 0 {
+		return fmt.Errorf("no identifiers found in order")
+	}
+	domain := order.Identifiers[0].Value
+	
+	// Construct the validation URL
+	validationURL := fmt.Sprintf("http://%s/.well-known/acme-challenge/%s", domain, challenge.Token)
+	
+	log.Printf("Fetching validation URL: %s", validationURL)
+	
+	// Make HTTP request to the validation URL
+	resp, err := http.Get(validationURL)
+	if err != nil {
+		return fmt.Errorf("failed to fetch validation URL: %v", err)
+	}
+	defer resp.Body.Close()
+	
+	// Read the response body
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("failed to read response body: %v", err)
+	}
+	
+	// Check if the response matches the expected key authorization
+	expectedResponse := keyAuth
+	actualResponse := string(body)
+	
+	log.Printf("Expected response: %s", expectedResponse)
+	log.Printf("Actual response: %s", actualResponse)
+	
+	if actualResponse != expectedResponse {
+		return fmt.Errorf("key authorization mismatch: expected %s, got %s", expectedResponse, actualResponse)
+	}
+	
+	log.Printf("HTTP-01 validation completed successfully for challenge %s", challenge.ID)
 	return nil
 }
 
 // validateDNS01Challenge validates a DNS-01 challenge
 func (s *Service) validateDNS01Challenge(challenge *Challenge) error {
 	if s.skipDNS01 {
+		log.Printf("DNS-01 validation skipped for challenge %s", challenge.ID)
 		return nil // Skip validation if configured
 	}
 
-	// In a real implementation, this would:
-	// 1. Query DNS for the TXT record
-	// 2. Check if the key authorization is present in the TXT record
-	// 3. Verify the response matches the expected value
+	log.Printf("Performing DNS-01 validation for challenge %s", challenge.ID)
 	
-	// For now, we'll simulate successful validation
+	// Get the order associated with this challenge
+	order, err := s.db.GetOrderByID(challenge.OrderID)
+	if err != nil || order == nil {
+		return fmt.Errorf("failed to get order for challenge: %v", err)
+	}
+	
+	// Get the account associated with this order
+	account, err := s.db.GetAccountByID(order.AccountID)
+	if err != nil || account == nil {
+		return fmt.Errorf("failed to get account for order: %v", err)
+	}
+	
+	// Parse the account key to get the JWK
+	var jwk map[string]interface{}
+	if err := json.Unmarshal(account.Key, &jwk); err != nil {
+		return fmt.Errorf("failed to parse account JWK: %v", err)
+	}
+	
+	// Generate key authorization
+	keyAuth, err := generateKeyAuthorization(challenge.Token, jwk)
+	if err != nil {
+		return fmt.Errorf("failed to generate key authorization: %v", err)
+	}
+	
+	// Get the domain from the order identifiers
+	if len(order.Identifiers) == 0 {
+		return fmt.Errorf("no identifiers found in order")
+	}
+	domain := order.Identifiers[0].Value
+	
+	// Calculate the DNS TXT record name
+	// For DNS-01 challenge, the record name is _acme-challenge.<domain>
+	recordName := fmt.Sprintf("_acme-challenge.%s", domain)
+	
+	// Calculate the expected TXT record value
+	// This is the base64url encoding of the SHA256 hash of the key authorization
+	hash := sha256.Sum256([]byte(keyAuth))
+	expectedValue := base64.RawURLEncoding.EncodeToString(hash[:])
+	
+	log.Printf("Querying DNS TXT record for: %s", recordName)
+	log.Printf("Expected TXT record value: %s", expectedValue)
+	
+	// Query DNS for TXT records
+	txtRecords, err := net.LookupTXT(recordName)
+	if err != nil {
+		return fmt.Errorf("failed to lookup TXT records: %v", err)
+	}
+	
+	log.Printf("Found TXT records: %v", txtRecords)
+	
+	// Check if any TXT record matches the expected value
+	found := false
+	for _, txt := range txtRecords {
+		if txt == expectedValue {
+			found = true
+			break
+		}
+	}
+	
+	if !found {
+		return fmt.Errorf("no matching TXT record found for DNS-01 validation")
+	}
+	
+	log.Printf("DNS-01 validation completed successfully for challenge %s", challenge.ID)
 	return nil
 }
 
@@ -641,6 +755,78 @@ func (s *Service) GenerateAccountID(jwk map[string]interface{}) (string, error) 
 	
 	// Return base64url-encoded thumbprint as account ID
 	return base64.RawURLEncoding.EncodeToString(hash[:]), nil
+}
+
+// generateKeyAuthorization generates the key authorization for a challenge
+// According to ACME protocol, key authorization = token + "." + JWK thumbprint
+func generateKeyAuthorization(token string, jwk map[string]interface{}) (string, error) {
+	// Generate JWK thumbprint using the same logic as GenerateAccountID
+	canonicalJWK := make(map[string]interface{})
+	
+	// Extract required fields based on key type
+	if kty, ok := jwk["kty"].(string); ok {
+		canonicalJWK["kty"] = kty
+		
+		switch kty {
+		case "RSA":
+			// For RSA: e, n parameters
+			if e, ok := jwk["e"].(string); ok {
+				canonicalJWK["e"] = e
+			}
+			if n, ok := jwk["n"].(string); ok {
+				canonicalJWK["n"] = n
+			}
+		case "EC":
+			// For EC: crv, x, y parameters
+			if crv, ok := jwk["crv"].(string); ok {
+				canonicalJWK["crv"] = crv
+			}
+			if x, ok := jwk["x"].(string); ok {
+				canonicalJWK["x"] = x
+			}
+			if y, ok := jwk["y"].(string); ok {
+				canonicalJWK["y"] = y
+			}
+		default:
+			return "", fmt.Errorf("unsupported key type: %s", kty)
+		}
+	} else {
+		return "", fmt.Errorf("missing kty field in JWK")
+	}
+	
+	// Sort keys and create canonical JSON
+	keys := make([]string, 0, len(canonicalJWK))
+	for k := range canonicalJWK {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	
+	// Build canonical JSON with sorted keys
+	var buf bytes.Buffer
+	buf.WriteString("{")
+	for i, k := range keys {
+		if i > 0 {
+			buf.WriteString(",")
+		}
+		buf.WriteString(fmt.Sprintf(`"%s":`, k))
+		
+		// Write value based on type
+		switch v := canonicalJWK[k].(type) {
+		case string:
+			buf.WriteString(fmt.Sprintf(`"%s"`, v))
+		default:
+			jsonValue, _ := json.Marshal(v)
+			buf.Write(jsonValue)
+		}
+	}
+	buf.WriteString("}")
+	
+	// Calculate SHA-256 thumbprint
+	hash := sha256.Sum256(buf.Bytes())
+	thumbprint := base64.RawURLEncoding.EncodeToString(hash[:])
+	
+	// Return key authorization: token + "." + thumbprint
+	return token + "." + thumbprint, nil
 }
 
 func generateRandomString(length int) string {
