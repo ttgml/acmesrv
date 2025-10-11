@@ -60,27 +60,27 @@ type Challenge struct {
 
 // Service represents the ACME service
 type Service struct {
-	ca              *CA
-	skipHTTP01      bool
-	skipDNS01       bool
-	db              *Database
-	nonces          map[string]time.Time // Store nonces with expiration time
-	nonceMutex      sync.RWMutex        // Mutex for nonce map access
-	certValidityDays int                 // Certificate validity period in days
-	revokedCerts    map[string]time.Time  // Store revoked certificate serial numbers
-	revokeMutex     sync.RWMutex        // Mutex for revoked certs map access
+	ca               *CA
+	skipHTTP01       bool
+	skipDNS01        bool
+	db               *Database
+	nonces           map[string]time.Time // Store nonces with expiration time
+	nonceMutex       sync.RWMutex         // Mutex for nonce map access
+	certValidityDays int                  // Certificate validity period in days
+	revokedCerts     map[string]time.Time // Store revoked certificate serial numbers
+	revokeMutex      sync.RWMutex         // Mutex for revoked certs map access
 }
 
 // NewService creates a new ACME service
 func NewService(ca *CA, skipHTTP01, skipDNS01 bool, db *Database) *Service {
 	return &Service{
-		ca:              ca,
-		skipHTTP01:      skipHTTP01,
-		skipDNS01:       skipDNS01,
-		db:              db,
-		nonces:          make(map[string]time.Time),
+		ca:               ca,
+		skipHTTP01:       skipHTTP01,
+		skipDNS01:        skipDNS01,
+		db:               db,
+		nonces:           make(map[string]time.Time),
 		certValidityDays: 90, // Default to 90 days
-		revokedCerts:    make(map[string]time.Time),
+		revokedCerts:     make(map[string]time.Time),
 	}
 }
 
@@ -92,6 +92,12 @@ func (s *Service) Directory(baseURL string) map[string]interface{} {
 		"newOrder":   fmt.Sprintf("%s/new-order", baseURL),
 		"revokeCert": fmt.Sprintf("%s/revoke-cert", baseURL),
 		"keyChange":  fmt.Sprintf("%s/key-change", baseURL),
+		"meta": map[string]interface{}{
+			"caaIdentities":  []string{"acmesrv"},
+			"termsOfService": fmt.Sprintf("%s/documents/tos.pdf", baseURL),
+			"website":        fmt.Sprintf("%s/", baseURL),
+			"openSource":     fmt.Sprintf("%s/", baseURL),
+		},
 	}
 }
 
@@ -100,13 +106,13 @@ func (s *Service) NewNonce() string {
 	nonce := make([]byte, 16)
 	rand.Read(nonce)
 	nonceStr := base64.RawURLEncoding.EncodeToString(nonce)
-	
+
 	s.nonceMutex.Lock()
 	defer s.nonceMutex.Unlock()
-	
+
 	// Store nonce with 15-minute expiration
 	s.nonces[nonceStr] = time.Now().Add(15 * time.Minute)
-	
+
 	return nonceStr
 }
 
@@ -114,36 +120,36 @@ func (s *Service) NewNonce() string {
 func (s *Service) UpdateOrderStatus(orderID string, newStatus string) error {
 	// Validate status transition
 	validStatuses := map[string]bool{
-		"pending":  true,
-		"ready":    true,
+		"pending":    true,
+		"ready":      true,
 		"processing": true,
-		"valid":    true,
-		"invalid":  true,
+		"valid":      true,
+		"invalid":    true,
 	}
-	
+
 	if !validStatuses[newStatus] {
 		return fmt.Errorf("invalid order status: %s", newStatus)
 	}
-	
+
 	// Get order from database
 	order, err := s.db.GetOrderByID(orderID)
 	if err != nil {
 		return fmt.Errorf("order not found: %v", err)
 	}
-	
+
 	// Validate status transition
 	if !isValidOrderStatusTransition(order.Status, newStatus) {
 		return fmt.Errorf("invalid status transition from %s to %s", order.Status, newStatus)
 	}
-	
+
 	// Update order status
 	order.Status = newStatus
-	
+
 	// Update order in database
 	if err := s.db.SaveOrder(order); err != nil {
 		return fmt.Errorf("failed to update order status: %v", err)
 	}
-	
+
 	return nil
 }
 
@@ -154,27 +160,27 @@ func isValidOrderStatusTransition(fromStatus, toStatus string) bool {
 		"pending":    {"ready", "invalid"},
 		"ready":      {"processing", "invalid"},
 		"processing": {"valid", "invalid"},
-		"valid":      {}, // Terminal state
+		"valid":      {},          // Terminal state
 		"invalid":    {"pending"}, // Allow retry
 	}
-	
+
 	allowed, exists := allowedTransitions[fromStatus]
 	if !exists {
 		return false
 	}
-	
+
 	for _, status := range allowed {
 		if status == toStatus {
 			return true
 		}
 	}
-	
+
 	return false
 }
 
 // SetCertValidityDays sets the certificate validity period in days
 func (s *Service) SetCertValidityDays(days int) {
-	if days > 0 && days <= 365 {
+	if days > 0 {
 		s.certValidityDays = days
 	}
 }
@@ -183,19 +189,19 @@ func (s *Service) SetCertValidityDays(days int) {
 func (s *Service) ValidateNonce(nonce string) bool {
 	s.nonceMutex.Lock()
 	defer s.nonceMutex.Unlock()
-	
+
 	// Check if nonce exists and is not expired
 	expiration, exists := s.nonces[nonce]
 	if !exists {
 		return false
 	}
-	
+
 	// Check expiration
 	if time.Now().After(expiration) {
 		delete(s.nonces, nonce)
 		return false
 	}
-	
+
 	// Consume the nonce (single use)
 	delete(s.nonces, nonce)
 	return true
@@ -205,7 +211,7 @@ func (s *Service) ValidateNonce(nonce string) bool {
 func (s *Service) CleanupExpiredNonces() {
 	s.nonceMutex.Lock()
 	defer s.nonceMutex.Unlock()
-	
+
 	now := time.Now()
 	for nonce, expiration := range s.nonces {
 		if now.After(expiration) {
@@ -345,66 +351,66 @@ func (s *Service) validateHTTP01Challenge(challenge *Challenge) error {
 	}
 
 	log.Printf("Performing HTTP-01 validation for challenge %s", challenge.ID)
-	
+
 	// Get the order associated with this challenge
 	order, err := s.db.GetOrderByID(challenge.OrderID)
 	if err != nil || order == nil {
 		return fmt.Errorf("failed to get order for challenge: %v", err)
 	}
-	
+
 	// Get the account associated with this order
 	account, err := s.db.GetAccountByID(order.AccountID)
 	if err != nil || account == nil {
 		return fmt.Errorf("failed to get account for order: %v", err)
 	}
-	
+
 	// Parse the account key to get the JWK
 	var jwk map[string]interface{}
 	if err := json.Unmarshal(account.Key, &jwk); err != nil {
 		return fmt.Errorf("failed to parse account JWK: %v", err)
 	}
-	
+
 	// Generate key authorization
 	keyAuth, err := generateKeyAuthorization(challenge.Token, jwk)
 	if err != nil {
 		return fmt.Errorf("failed to generate key authorization: %v", err)
 	}
-	
+
 	// Get the domain from the order identifiers
 	if len(order.Identifiers) == 0 {
 		return fmt.Errorf("no identifiers found in order")
 	}
 	domain := order.Identifiers[0].Value
-	
+
 	// Construct the validation URL
 	validationURL := fmt.Sprintf("http://%s/.well-known/acme-challenge/%s", domain, challenge.Token)
-	
+
 	log.Printf("Fetching validation URL: %s", validationURL)
-	
+
 	// Make HTTP request to the validation URL
 	resp, err := http.Get(validationURL)
 	if err != nil {
 		return fmt.Errorf("failed to fetch validation URL: %v", err)
 	}
 	defer resp.Body.Close()
-	
+
 	// Read the response body
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return fmt.Errorf("failed to read response body: %v", err)
 	}
-	
+
 	// Check if the response matches the expected key authorization
 	expectedResponse := keyAuth
 	actualResponse := string(body)
-	
+
 	log.Printf("Expected response: %s", expectedResponse)
 	log.Printf("Actual response: %s", actualResponse)
-	
+
 	if actualResponse != expectedResponse {
 		return fmt.Errorf("key authorization mismatch: expected %s, got %s", expectedResponse, actualResponse)
 	}
-	
+
 	log.Printf("HTTP-01 validation completed successfully for challenge %s", challenge.ID)
 	return nil
 }
@@ -417,57 +423,57 @@ func (s *Service) validateDNS01Challenge(challenge *Challenge) error {
 	}
 
 	log.Printf("Performing DNS-01 validation for challenge %s", challenge.ID)
-	
+
 	// Get the order associated with this challenge
 	order, err := s.db.GetOrderByID(challenge.OrderID)
 	if err != nil || order == nil {
 		return fmt.Errorf("failed to get order for challenge: %v", err)
 	}
-	
+
 	// Get the account associated with this order
 	account, err := s.db.GetAccountByID(order.AccountID)
 	if err != nil || account == nil {
 		return fmt.Errorf("failed to get account for order: %v", err)
 	}
-	
+
 	// Parse the account key to get the JWK
 	var jwk map[string]interface{}
 	if err := json.Unmarshal(account.Key, &jwk); err != nil {
 		return fmt.Errorf("failed to parse account JWK: %v", err)
 	}
-	
+
 	// Generate key authorization
 	keyAuth, err := generateKeyAuthorization(challenge.Token, jwk)
 	if err != nil {
 		return fmt.Errorf("failed to generate key authorization: %v", err)
 	}
-	
+
 	// Get the domain from the order identifiers
 	if len(order.Identifiers) == 0 {
 		return fmt.Errorf("no identifiers found in order")
 	}
 	domain := order.Identifiers[0].Value
-	
+
 	// Calculate the DNS TXT record name
 	// For DNS-01 challenge, the record name is _acme-challenge.<domain>
 	recordName := fmt.Sprintf("_acme-challenge.%s", domain)
-	
+
 	// Calculate the expected TXT record value
 	// This is the base64url encoding of the SHA256 hash of the key authorization
 	hash := sha256.Sum256([]byte(keyAuth))
 	expectedValue := base64.RawURLEncoding.EncodeToString(hash[:])
-	
+
 	log.Printf("Querying DNS TXT record for: %s", recordName)
 	log.Printf("Expected TXT record value: %s", expectedValue)
-	
+
 	// Query DNS for TXT records
 	txtRecords, err := net.LookupTXT(recordName)
 	if err != nil {
 		return fmt.Errorf("failed to lookup TXT records: %v", err)
 	}
-	
+
 	log.Printf("Found TXT records: %v", txtRecords)
-	
+
 	// Check if any TXT record matches the expected value
 	found := false
 	for _, txt := range txtRecords {
@@ -476,11 +482,11 @@ func (s *Service) validateDNS01Challenge(challenge *Challenge) error {
 			break
 		}
 	}
-	
+
 	if !found {
 		return fmt.Errorf("no matching TXT record found for DNS-01 validation")
 	}
-	
+
 	log.Printf("DNS-01 validation completed successfully for challenge %s", challenge.ID)
 	return nil
 }
@@ -583,7 +589,7 @@ func (s *Service) FinalizeOrder(orderID string, csr []byte) (string, error) {
 	if block == nil || block.Type != "CERTIFICATE" {
 		return "", errors.New("failed to decode issued certificate")
 	}
-	
+
 	issuedCert, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
 		return "", fmt.Errorf("failed to parse issued certificate: %v", err)
@@ -760,11 +766,11 @@ func (s *Service) GenerateAccountID(jwk map[string]interface{}) (string, error) 
 	// Create canonical JWK for thumbprint calculation
 	// According to RFC 7638, we need specific fields in sorted order
 	canonicalJWK := make(map[string]interface{})
-	
+
 	// Extract required fields based on key type
 	if kty, ok := jwk["kty"].(string); ok {
 		canonicalJWK["kty"] = kty
-		
+
 		switch kty {
 		case "RSA":
 			// For RSA: e, n parameters
@@ -791,14 +797,14 @@ func (s *Service) GenerateAccountID(jwk map[string]interface{}) (string, error) 
 	} else {
 		return "", fmt.Errorf("missing kty field in JWK")
 	}
-	
+
 	// Sort keys and create canonical JSON
 	keys := make([]string, 0, len(canonicalJWK))
 	for k := range canonicalJWK {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	
+
 	// Build canonical JSON with sorted keys
 	var buf bytes.Buffer
 	buf.WriteString("{")
@@ -807,7 +813,7 @@ func (s *Service) GenerateAccountID(jwk map[string]interface{}) (string, error) 
 			buf.WriteString(",")
 		}
 		buf.WriteString(fmt.Sprintf(`"%s":`, k))
-		
+
 		// Write value based on type
 		switch v := canonicalJWK[k].(type) {
 		case string:
@@ -818,10 +824,10 @@ func (s *Service) GenerateAccountID(jwk map[string]interface{}) (string, error) 
 		}
 	}
 	buf.WriteString("}")
-	
+
 	// Calculate SHA-256 thumbprint
 	hash := sha256.Sum256(buf.Bytes())
-	
+
 	// Return base64url-encoded thumbprint as account ID
 	return base64.RawURLEncoding.EncodeToString(hash[:]), nil
 }
@@ -831,11 +837,11 @@ func (s *Service) GenerateAccountID(jwk map[string]interface{}) (string, error) 
 func generateKeyAuthorization(token string, jwk map[string]interface{}) (string, error) {
 	// Generate JWK thumbprint using the same logic as GenerateAccountID
 	canonicalJWK := make(map[string]interface{})
-	
+
 	// Extract required fields based on key type
 	if kty, ok := jwk["kty"].(string); ok {
 		canonicalJWK["kty"] = kty
-		
+
 		switch kty {
 		case "RSA":
 			// For RSA: e, n parameters
@@ -862,14 +868,14 @@ func generateKeyAuthorization(token string, jwk map[string]interface{}) (string,
 	} else {
 		return "", fmt.Errorf("missing kty field in JWK")
 	}
-	
+
 	// Sort keys and create canonical JSON
 	keys := make([]string, 0, len(canonicalJWK))
 	for k := range canonicalJWK {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	
+
 	// Build canonical JSON with sorted keys
 	var buf bytes.Buffer
 	buf.WriteString("{")
@@ -878,7 +884,7 @@ func generateKeyAuthorization(token string, jwk map[string]interface{}) (string,
 			buf.WriteString(",")
 		}
 		buf.WriteString(fmt.Sprintf(`"%s":`, k))
-		
+
 		// Write value based on type
 		switch v := canonicalJWK[k].(type) {
 		case string:
@@ -889,11 +895,11 @@ func generateKeyAuthorization(token string, jwk map[string]interface{}) (string,
 		}
 	}
 	buf.WriteString("}")
-	
+
 	// Calculate SHA-256 thumbprint
 	hash := sha256.Sum256(buf.Bytes())
 	thumbprint := base64.RawURLEncoding.EncodeToString(hash[:])
-	
+
 	// Return key authorization: token + "." + thumbprint
 	return token + "." + thumbprint, nil
 }
@@ -965,7 +971,7 @@ func (s *Service) verifyRevocationAuthority(accountID string, cert *x509.Certifi
 	// Find the order associated with this certificate
 	// We need to search by certificate serial number or other identifying information
 	// For now, we'll check if the account has any orders for the domains in the certificate
-	
+
 	// Get all orders for this account
 	orders, err := s.db.GetOrdersByAccountID(accountID)
 	if err != nil {
@@ -1012,7 +1018,7 @@ func (s *Service) StartCleanupRoutine() {
 	go func() {
 		ticker := time.NewTicker(24 * time.Hour) // Run daily
 		defer ticker.Stop()
-		
+
 		for {
 			select {
 			case <-ticker.C:
@@ -1027,10 +1033,10 @@ func (s *Service) StartCleanupRoutine() {
 func (s *Service) CleanupExpiredRevocations() {
 	s.revokeMutex.Lock()
 	defer s.revokeMutex.Unlock()
-	
+
 	now := time.Now()
 	cutoff := now.AddDate(0, 0, -30) // Keep revocations for 30 days
-	
+
 	for serial, revokedAt := range s.revokedCerts {
 		if revokedAt.Before(cutoff) {
 			delete(s.revokedCerts, serial)

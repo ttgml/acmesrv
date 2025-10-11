@@ -8,14 +8,15 @@ import (
 )
 
 var (
-	caCertPath string
-	caKeyPath  string
-	host       string
-	port       int
-	skipHTTP01 bool
-	skipDNS01  bool
-	dbPath     string
-	debug      bool
+	caCertPath     string
+	caKeyPath      string
+	host           string
+	port           int
+	skipHTTP01     bool
+	skipDNS01      bool
+	dbPath         string
+	debug          bool
+	certValidityDays int
 )
 
 // rootCmd represents the base command when called without any subcommands
@@ -60,6 +61,7 @@ func init() {
 	rootCmd.PersistentFlags().BoolVar(&skipDNS01, "skip-dns01", false, "Skip DNS-01 validation")
 	rootCmd.PersistentFlags().StringVar(&dbPath, "db-path", "./acme.db", "Path to SQLite3 database file")
 	rootCmd.PersistentFlags().BoolVar(&debug, "debug", false, "Enable debug logging")
+	rootCmd.PersistentFlags().IntVar(&certValidityDays, "days", 90, "Certificate validity period in days")
 
 	// Cobra also supports local flags, which will only run
 	// when this action is called directly.
@@ -74,4 +76,5 @@ func init() {
 	viper.BindPFlag("skipDNS01", rootCmd.PersistentFlags().Lookup("skip-dns01"))
 	viper.BindPFlag("dbPath", rootCmd.PersistentFlags().Lookup("db-path"))
 	viper.BindPFlag("debug", rootCmd.PersistentFlags().Lookup("debug"))
+	viper.BindPFlag("certValidityDays", rootCmd.PersistentFlags().Lookup("days"))
 }

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"time"
 
 	"acmesrv/internal/acme"
 	"acmesrv/internal/server"
@@ -32,6 +33,13 @@ and issues certificates using the specified CA certificate and private key.`,
 			log.Fatalf("Failed to initialize CA: %v", err)
 		}
 
+		// Get CA certificate validity period
+		caCert := ca.Certificate
+		caValidDays := int(caCert.NotAfter.Sub(time.Now()).Hours() / 24)
+		if caValidDays <= 0 {
+			log.Fatalf("CA certificate has already expired")
+		}
+
 		// Initialize SQLite3 database
 		db, err := acme.NewDatabase(dbPath)
 		if err != nil {
@@ -52,6 +60,19 @@ and issues certificates using the specified CA certificate and private key.`,
 
 		// Initialize ACME service
 		acmeService := acme.NewService(ca, skipHTTP01, skipDNS01, db)
+		
+		// Set certificate validity days from command line parameter
+		if certValidityDays > 0 {
+			if certValidityDays > caValidDays {
+				log.Printf("Warning: Requested validity period (%d days) exceeds CA certificate validity (%d days), using CA validity period\n", certValidityDays, caValidDays)
+				acmeService.SetCertValidityDays(caValidDays)
+			} else {
+				acmeService.SetCertValidityDays(certValidityDays)
+				log.Printf("Certificate validity period set to %d days\n", certValidityDays)
+			}
+		} else {
+			log.Printf("Using default certificate validity period of 90 days\n")
+		}
 		
 		// Start cleanup routine for expired revocations
 		acmeService.StartCleanupRoutine()
