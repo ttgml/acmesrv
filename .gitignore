@@ -12,3 +12,10 @@ test_jws.json
 lego-test
 acmesh-*
 CERTBOT*
+
+# Docker相关
+.env
+data/
+docker-compose.override.yml
+*.log
+.docker/
