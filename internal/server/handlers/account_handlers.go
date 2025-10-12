@@ -535,7 +535,7 @@ func (h *HandlerGroup) HandleNewAccount(w http.ResponseWriter, r *http.Request) 
 	} else {
 		// For onlyReturnExisting requests, handle potential unregister for non-existent account
 		// We don't need to use existingAccount variable since we only care about non-existent accounts
-		_, exists := h.Service.GetAccountByJWK(jwk)
+		existingAccount, exists := h.Service.GetAccountByJWK(jwk)
 		if !exists {
 			log.Printf("[DEBUG] Handling potential unregister request for non-existent account")
 			
@@ -556,6 +556,38 @@ func (h *HandlerGroup) HandleNewAccount(w http.ResponseWriter, r *http.Request) 
 			h.RespondWithJSON(w, http.StatusOK, map[string]interface{}{
 				"status": "deactivated",
 			})
+			return
+		} else {
+			// If account exists and onlyReturnExisting is true, return the existing account
+			log.Printf("[DEBUG] Account exists for onlyReturnExisting request: %s", existingAccount.ID)
+			
+			// Generate new nonce
+			nonce := h.Service.NewNonce()
+			// Set Replay-Nonce header
+			w.Header().Set("Replay-Nonce", nonce)
+
+			// Set base URL for Location header
+			baseURL := h.GetBaseURL(r)
+			w.Header().Set("Location", fmt.Sprintf("%s/account/%s", baseURL, existingAccount.ID))
+
+			// Convert account to a map for proper JSON serialization
+			accountMap := map[string]interface{}{
+				"id":         existingAccount.ID,
+				"contact":    existingAccount.Contact,
+				"status":     existingAccount.Status,
+				"created_at": existingAccount.CreatedAt,
+			}
+
+			// Convert Key from []byte back to JSON object
+			if len(existingAccount.Key) > 0 {
+				var jwkObj map[string]interface{}
+				if err := json.Unmarshal(existingAccount.Key, &jwkObj); err == nil {
+					accountMap["key"] = jwkObj
+				}
+			}
+
+			// Return existing account details
+			h.RespondWithJSON(w, http.StatusOK, accountMap)
 			return
 		}
 	}

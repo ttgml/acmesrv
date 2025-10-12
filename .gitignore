@@ -12,6 +12,7 @@ test_jws.json
 lego-test
 acmesh-*
 CERTBOT*
+.venv
 
 # Docker相关
 .env
@@ -19,3 +20,5 @@ data/
 docker-compose.override.yml
 *.log
 .docker/
+__pycache__/
+FIX_SUMMARY.md
