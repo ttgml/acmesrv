@@ -92,11 +92,11 @@ def test_empty_payload():
     print(f"HTTP状态码: {response.status_code}")
     print(f"响应体: '{response.text}'")
     
-    if response.status_code == 201:
-        print("✅ 空payload处理正常")
+    if response.status_code == 400:
+        print("✅ 正确处理了空payload（缺少必需字段）")
         return True
     else:
-        print(f"❌ 空payload处理异常")
+        print(f"⚠️  未正确处理空payload")
         return False
 
 def test_malformed_contact():

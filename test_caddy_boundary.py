@@ -140,7 +140,8 @@ def test_only_return_existing():
     # onlyReturnExisting payload
     existing_payload = {
         "onlyReturnExisting": True,
-        "contact": ["mailto:existing@example.com"]
+        "contact": ["mailto:existing@example.com"],
+        "termsOfServiceAgreed": True
     }
     
     protected_header = {

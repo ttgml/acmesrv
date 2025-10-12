@@ -375,12 +375,9 @@ func (h *HandlerGroup) HandleNewAccount(w http.ResponseWriter, r *http.Request) 
 				}
 			}
 		} else {
-			// Try to handle case where contact is a string
-			if cStr, ok := contactVal.(string); ok {
-				contact = append(contact, cStr)
-			} else {
-				log.Printf("[DEBUG] Contact value is not a list or string, type: %T", contactVal)
-			}
+			// ACME协议要求contact必须是字符串数组，拒绝其他类型
+			h.HandleError(w, http.StatusBadRequest, "contact field must be an array of strings")
+			return
 		}
 	} else {
 		log.Printf("[DEBUG] No contact information found in payload")
@@ -391,6 +388,10 @@ func (h *HandlerGroup) HandleNewAccount(w http.ResponseWriter, r *http.Request) 
 		if boolVal, ok := termsVal.(bool); ok {
 			termsAgreed = boolVal
 		}
+	} else {
+		// ACME协议要求必须提供termsOfServiceAgreed字段
+		h.HandleError(w, http.StatusBadRequest, "termsOfServiceAgreed field is required")
+		return
 	}
 
 	// Check if this is a request to only return existing account
@@ -463,23 +464,11 @@ func (h *HandlerGroup) HandleNewAccount(w http.ResponseWriter, r *http.Request) 
 		if err != nil {
 			// If account already exists, handle it as a registration conflict
 			if err.Error() == "account already exists" {
-				// For Certbot's unregister command, we need to handle it differently
-				// Try to get the existing account
+				// 账户已存在时，返回现有账户信息而不是停用账户
 				existingAccount, exists := h.Service.GetAccountByJWK(jwk)
 				if exists {
-					// Handle potential unregister request for existing account
-					log.Printf("[DEBUG] Handling potential unregister request for existing account: %s", existingAccount.ID)
-						
-					// Try to update account status to deactivated
-					updatedAccount, err := h.Service.UpdateAccount(existingAccount.ID, map[string]interface{}{
-						"status": "deactivated",
-					})
-					if err != nil {
-						log.Printf("[DEBUG] Failed to deactivate account: %v", err)
-						h.HandleError(w, http.StatusInternalServerError, err.Error())
-						return
-					}
-
+					log.Printf("[DEBUG] Account already exists, returning existing account: %s", existingAccount.ID)
+					
 					// Generate new nonce
 					nonce := h.Service.NewNonce()
 					// Set Replay-Nonce header
@@ -487,15 +476,26 @@ func (h *HandlerGroup) HandleNewAccount(w http.ResponseWriter, r *http.Request) 
 
 					// Set Location header
 					baseURL := h.GetBaseURL(r)
-					w.Header().Set("Location", fmt.Sprintf("%s/account/%s", baseURL, updatedAccount.ID))
+					w.Header().Set("Location", fmt.Sprintf("%s/account/%s", baseURL, existingAccount.ID))
 
-					// Return successful response
-					h.RespondWithJSON(w, http.StatusOK, map[string]interface{}{
-						"id":         updatedAccount.ID,
-						"contact":    updatedAccount.Contact,
-						"status":     "deactivated",
-						"created_at": updatedAccount.CreatedAt,
-					})
+					// Convert account to a map for proper JSON serialization
+					accountMap := map[string]interface{}{
+						"id":         existingAccount.ID,
+						"contact":    existingAccount.Contact,
+						"status":     existingAccount.Status,
+						"created_at": existingAccount.CreatedAt,
+					}
+
+					// Convert Key from []byte back to JSON object
+					if len(existingAccount.Key) > 0 {
+						var jwkObj map[string]interface{}
+						if err := json.Unmarshal(existingAccount.Key, &jwkObj); err == nil {
+							accountMap["key"] = jwkObj
+						}
+					}
+
+					// Return existing account details with 200 status
+					h.RespondWithJSON(w, http.StatusOK, accountMap)
 					return
 				}
 			}
