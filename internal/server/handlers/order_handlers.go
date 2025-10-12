@@ -112,8 +112,14 @@ func (h *HandlerGroup) HandleNewOrder(w http.ResponseWriter, r *http.Request) {
 		"authorizations": authorizationURLs,
 		"finalize":       fmt.Sprintf("%s/order/%s/finalize", baseURL, order.ID),
 		"account":        fmt.Sprintf("%s/account/%s", baseURL, accountID),
-		"notBefore":      order.NotBefore,
-		"notAfter":       order.NotAfter,
+	}
+	
+	// Only add notBefore and notAfter if they are not empty
+	if order.NotBefore != "" {
+		orderResponse["notBefore"] = order.NotBefore
+	}
+	if order.NotAfter != "" {
+		orderResponse["notAfter"] = order.NotAfter
 	}
 
 	// Return order details
@@ -190,7 +196,7 @@ func (h *HandlerGroup) HandleOrder(w http.ResponseWriter, r *http.Request) {
 		orderResponse["certificate"] = fmt.Sprintf("%s/cert/%s", baseURL, order.CertURL)
 	}
 	
-	// Add notBefore and notAfter if available
+	// Add notBefore and notAfter if available (only if not empty)
 	if order.NotBefore != "" {
 		orderResponse["notBefore"] = order.NotBefore
 	}
