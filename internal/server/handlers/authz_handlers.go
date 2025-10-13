@@ -119,14 +119,35 @@ func (h *HandlerGroup) HandleAuthz(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// If no challenges exist for this authorization, create one
+	// If no challenges exist for this authorization, create appropriate challenges
 	if len(challenges) == 0 {
-		challenge, err := h.Service.CreateChallenge(orderID, "http-01", authzIndex)
-		if err != nil {
-			h.HandleError(w, r, http.StatusInternalServerError, err.Error())
-			return
+		// Check if this is a wildcard domain
+		isWildcard := strings.HasPrefix(identifier.Value, "*.")
+		
+		if isWildcard {
+			// For wildcard domains, only DNS-01 challenge is allowed
+			challenge, err := h.Service.CreateChallenge(orderID, "dns-01", authzIndex)
+			if err != nil {
+				h.HandleError(w, r, http.StatusInternalServerError, err.Error())
+				return
+			}
+			challenges = append(challenges, challenge)
+		} else {
+			// For regular domains, create both HTTP-01 and DNS-01 challenges
+			httpChallenge, err := h.Service.CreateChallenge(orderID, "http-01", authzIndex)
+			if err != nil {
+				h.HandleError(w, r, http.StatusInternalServerError, err.Error())
+				return
+			}
+			challenges = append(challenges, httpChallenge)
+			
+			dnsChallenge, err := h.Service.CreateChallenge(orderID, "dns-01", authzIndex)
+			if err != nil {
+				h.HandleError(w, r, http.StatusInternalServerError, err.Error())
+				return
+			}
+			challenges = append(challenges, dnsChallenge)
 		}
-		challenges = append(challenges, challenge)
 	}
 
 	// Determine authorization status based on challenges
@@ -162,7 +183,7 @@ func (h *HandlerGroup) HandleAuthz(w http.ResponseWriter, r *http.Request) {
 		"expires":    time.Now().Add(DefaultAuthzExpiration).Format(time.RFC3339),
 		"identifier": identifier,
 		"challenges": challengesArray,
-		"wildcard": false,
+		"wildcard": strings.HasPrefix(identifier.Value, "*."),
 	}
 
 	// Return authorization details
