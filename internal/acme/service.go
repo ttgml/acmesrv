@@ -50,12 +50,14 @@ type Order struct {
 
 // Challenge represents an ACME challenge
 type Challenge struct {
-	ID          string `json:"id"`
-	OrderID     string `json:"order_id"`
-	Type        string `json:"type"`
-	Token       string `json:"token"`
-	Status      string `json:"status"`
-	ValidatedAt string `json:"validated_at"`
+	ID               string `json:"id"`
+	OrderID          string `json:"order_id"`
+	Type             string `json:"type"`
+	Token            string `json:"token"`
+	Status           string `json:"status"`
+	ValidatedAt      string `json:"validated_at"`
+	KeyAuthorization string `json:"key_authorization,omitempty"`
+	IdentifierIndex  int    `json:"identifier_index,omitempty"` // 对应的标识符索引
 }
 
 // Service represents the ACME service
@@ -272,6 +274,11 @@ func (s *Service) GetChallengesByOrderID(orderID string) ([]*Challenge, error) {
 	return s.db.GetChallengesByOrderID(orderID)
 }
 
+// GetChallengeByToken returns a challenge by its token
+func (s *Service) GetChallengeByToken(token string) (*Challenge, error) {
+	return s.db.GetChallengeByToken(token)
+}
+
 // NewOrder creates a new certificate order
 func (s *Service) NewOrder(accountID string, identifiers []Identifier, notBefore, notAfter string) (*Order, error) {
 	// Check if account exists in database
@@ -301,23 +308,44 @@ func (s *Service) NewOrder(accountID string, identifiers []Identifier, notBefore
 }
 
 // CreateChallenge creates a new challenge for an order
-func (s *Service) CreateChallenge(orderID string, challengeType string) (*Challenge, error) {
+func (s *Service) CreateChallenge(orderID string, challengeType string, identifierIndex int) (*Challenge, error) {
 	// Check if order exists in database
-	if _, err := s.db.GetOrderByID(orderID); err != nil {
+	order, err := s.db.GetOrderByID(orderID)
+	if err != nil {
 		return nil, errors.New("order not found")
+	}
+
+	// Get the account associated with this order
+	account, err := s.db.GetAccountByID(order.AccountID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get account: %v", err)
+	}
+
+	// Parse the account key to get the JWK
+	var jwk map[string]interface{}
+	if err := json.Unmarshal(account.Key, &jwk); err != nil {
+		return nil, fmt.Errorf("failed to parse account JWK: %v", err)
 	}
 
 	// Generate challenge ID
 	challengeID := generateRandomString(16)
 	token := generateRandomString(32)
 
+	// Generate key authorization
+	keyAuth, err := generateKeyAuthorization(token, jwk)
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate key authorization: %v", err)
+	}
+
 	// Create new challenge
 	challenge := &Challenge{
-		ID:      challengeID,
-		OrderID: orderID,
-		Type:    challengeType,
-		Token:   token,
-		Status:  "pending",
+		ID:               challengeID,
+		OrderID:          orderID,
+		Type:             challengeType,
+		Token:            token,
+		Status:           "pending",
+		KeyAuthorization: keyAuth,
+		IdentifierIndex:  identifierIndex,
 	}
 
 	// Store challenge in database
@@ -373,11 +401,14 @@ func (s *Service) validateHTTP01Challenge(challenge *Challenge) error {
 		return fmt.Errorf("failed to generate key authorization: %v", err)
 	}
 
-	// Get the domain from the order identifiers
+	// Get the domain from the order identifiers using the challenge's identifier index
 	if len(order.Identifiers) == 0 {
 		return fmt.Errorf("no identifiers found in order")
 	}
-	domain := order.Identifiers[0].Value
+	if challenge.IdentifierIndex >= len(order.Identifiers) {
+		return fmt.Errorf("challenge identifier index %d out of range (order has %d identifiers)", challenge.IdentifierIndex, len(order.Identifiers))
+	}
+	domain := order.Identifiers[challenge.IdentifierIndex].Value
 
 	// Construct the validation URL
 	validationURL := fmt.Sprintf("http://%s/.well-known/acme-challenge/%s", domain, challenge.Token)
@@ -445,11 +476,14 @@ func (s *Service) validateDNS01Challenge(challenge *Challenge) error {
 		return fmt.Errorf("failed to generate key authorization: %v", err)
 	}
 
-	// Get the domain from the order identifiers
+	// Get the domain from the order identifiers using the challenge's identifier index
 	if len(order.Identifiers) == 0 {
 		return fmt.Errorf("no identifiers found in order")
 	}
-	domain := order.Identifiers[0].Value
+	if challenge.IdentifierIndex >= len(order.Identifiers) {
+		return fmt.Errorf("challenge identifier index %d out of range (order has %d identifiers)", challenge.IdentifierIndex, len(order.Identifiers))
+	}
+	domain := order.Identifiers[challenge.IdentifierIndex].Value
 
 	// Calculate the DNS TXT record name
 	// For DNS-01 challenge, the record name is _acme-challenge.<domain>

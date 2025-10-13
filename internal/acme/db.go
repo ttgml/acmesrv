@@ -85,6 +85,8 @@ func (db *Database) initTables() error {
 		token TEXT NOT NULL,
 		status TEXT NOT NULL,
 		validated_at TEXT,
+		key_authorization TEXT,
+		identifier_index INTEGER DEFAULT 0,
 		FOREIGN KEY (order_id) REFERENCES orders(id)
 	);
 	`
@@ -388,17 +390,19 @@ func (db *Database) GetOrderByID(id string) (*Order, error) {
 func (db *Database) SaveChallenge(challenge *Challenge) error {
 	// 插入或更新挑战
 	sql := `
-	INSERT INTO challenges (id, order_id, type, token, status, validated_at)
-	VALUES (?, ?, ?, ?, ?, ?)
+	INSERT INTO challenges (id, order_id, type, token, status, validated_at, key_authorization, identifier_index)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(id) DO UPDATE SET
 	order_id = excluded.order_id,
 	type = excluded.type,
 	token = excluded.token,
 	status = excluded.status,
-	validated_at = excluded.validated_at
+	validated_at = excluded.validated_at,
+	key_authorization = excluded.key_authorization,
+	identifier_index = excluded.identifier_index
 	`
 
-	_, err := db.DB.Exec(sql, challenge.ID, challenge.OrderID, challenge.Type, challenge.Token, challenge.Status, challenge.ValidatedAt)
+	_, err := db.DB.Exec(sql, challenge.ID, challenge.OrderID, challenge.Type, challenge.Token, challenge.Status, challenge.ValidatedAt, challenge.KeyAuthorization, challenge.IdentifierIndex)
 	if err != nil {
 		return fmt.Errorf("failed to save challenge: %v", err)
 	}
@@ -408,11 +412,11 @@ func (db *Database) SaveChallenge(challenge *Challenge) error {
 
 // GetChallengeByID 从数据库获取挑战
 func (db *Database) GetChallengeByID(id string) (*Challenge, error) {
-	row := db.DB.QueryRow("SELECT id, order_id, type, token, status, validated_at FROM challenges WHERE id = ?", id)
+	row := db.DB.QueryRow("SELECT id, order_id, type, token, status, validated_at, key_authorization, identifier_index FROM challenges WHERE id = ?", id)
 
 	challenge := &Challenge{}
 
-	if err := row.Scan(&challenge.ID, &challenge.OrderID, &challenge.Type, &challenge.Token, &challenge.Status, &challenge.ValidatedAt); err != nil {
+	if err := row.Scan(&challenge.ID, &challenge.OrderID, &challenge.Type, &challenge.Token, &challenge.Status, &challenge.ValidatedAt, &challenge.KeyAuthorization, &challenge.IdentifierIndex); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, errors.New("challenge not found")
 		}
@@ -424,7 +428,7 @@ func (db *Database) GetChallengeByID(id string) (*Challenge, error) {
 
 // GetChallengesByOrderID 根据订单ID获取所有挑战
 func (db *Database) GetChallengesByOrderID(orderID string) ([]*Challenge, error) {
-	rows, err := db.DB.Query("SELECT id, order_id, type, token, status, validated_at FROM challenges WHERE order_id = ?", orderID)
+	rows, err := db.DB.Query("SELECT id, order_id, type, token, status, validated_at, key_authorization, identifier_index FROM challenges WHERE order_id = ?", orderID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query challenges: %v", err)
 	}
@@ -433,7 +437,7 @@ func (db *Database) GetChallengesByOrderID(orderID string) ([]*Challenge, error)
 	var challenges []*Challenge
 	for rows.Next() {
 		challenge := &Challenge{}
-		if err := rows.Scan(&challenge.ID, &challenge.OrderID, &challenge.Type, &challenge.Token, &challenge.Status, &challenge.ValidatedAt); err != nil {
+		if err := rows.Scan(&challenge.ID, &challenge.OrderID, &challenge.Type, &challenge.Token, &challenge.Status, &challenge.ValidatedAt, &challenge.KeyAuthorization, &challenge.IdentifierIndex); err != nil {
 			return nil, fmt.Errorf("failed to scan challenge: %v", err)
 		}
 		challenges = append(challenges, challenge)
@@ -444,6 +448,22 @@ func (db *Database) GetChallengesByOrderID(orderID string) ([]*Challenge, error)
 	}
 
 	return challenges, nil
+}
+
+// GetChallengeByToken 根据token获取挑战
+func (db *Database) GetChallengeByToken(token string) (*Challenge, error) {
+	row := db.DB.QueryRow("SELECT id, order_id, type, token, status, validated_at, key_authorization, identifier_index FROM challenges WHERE token = ?", token)
+
+	challenge := &Challenge{}
+
+	if err := row.Scan(&challenge.ID, &challenge.OrderID, &challenge.Type, &challenge.Token, &challenge.Status, &challenge.ValidatedAt, &challenge.KeyAuthorization, &challenge.IdentifierIndex); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, errors.New("challenge not found")
+		}
+		return nil, fmt.Errorf("failed to get challenge: %v", err)
+	}
+
+	return challenge, nil
 }
 
 // RevokeCertificate marks a certificate as revoked in the database

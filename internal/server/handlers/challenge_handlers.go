@@ -108,15 +108,21 @@ func (h *HandlerGroup) HandleHTTP01Challenge(w http.ResponseWriter, r *http.Requ
 		log.Printf("[DEBUG] Token: %s", token)
 	}
 
-	// Since GetChallengeByToken is not in Service interface, we'll return a mock challenge
-	// In a real implementation, this would query the database
-	if token != "" {
-		// Return a mock key authorization
-		w.Header().Set("Content-Type", "text/plain")
-		w.Write([]byte(fmt.Sprintf("%s.mock-key-authorization", token)))
+	// Get challenge by token from database
+	challenge, err := h.Service.GetChallengeByToken(token)
+	if err != nil {
+		log.Printf("[ERROR] Failed to get challenge by token %s: %v", token, err)
+		h.HandleError(w, r, http.StatusNotFound, "Challenge not found")
 		return
 	}
 
-	// If token is empty or not found, return 404
-	h.HandleError(w, r, http.StatusNotFound, "Challenge not found")
+	// Return the key authorization
+	if challenge.KeyAuthorization != "" {
+		w.Header().Set("Content-Type", "text/plain")
+		w.Write([]byte(challenge.KeyAuthorization))
+		return
+	}
+
+	// If key authorization is empty, return 404
+	h.HandleError(w, r, http.StatusNotFound, "Challenge key authorization not found")
 }

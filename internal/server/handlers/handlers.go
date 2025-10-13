@@ -21,7 +21,8 @@ type Service interface {
 	UpdateAccountKey(accountID string, newJWK map[string]interface{}) error
 	GenerateAccountID(jwk map[string]interface{}) (string, error)
 	NewOrder(accountID string, identifiers []acme.Identifier, notBefore, notAfter string) (*acme.Order, error)
-	CreateChallenge(orderID, challengeType string) (*acme.Challenge, error)
+	CreateChallenge(orderID, challengeType string, identifierIndex int) (*acme.Challenge, error)
+	GetChallengeByToken(token string) (*acme.Challenge, error)
 	ValidateChallenge(challengeID string) (*acme.Challenge, error)
 	GetChallengesByOrderID(orderID string) ([]*acme.Challenge, error)
 	FinalizeOrder(orderID string, csrData []byte) (string, error)

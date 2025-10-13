@@ -111,14 +111,17 @@ func (h *HandlerGroup) HandleAuthz(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// If no challenges exist, create one
+	// If no challenges exist, create challenges for each identifier
 	if len(challenges) == 0 {
-		challenge, err := h.Service.CreateChallenge(orderID, "http-01")
-		if err != nil {
-			h.HandleError(w, r, http.StatusInternalServerError, err.Error())
-		return
+		// Create a challenge for each identifier in the order
+		for i := 0; i < len(order.Identifiers); i++ {
+			challenge, err := h.Service.CreateChallenge(orderID, "http-01", i)
+			if err != nil {
+				h.HandleError(w, r, http.StatusInternalServerError, err.Error())
+				return
+			}
+			challenges = append(challenges, challenge)
 		}
-		challenges = []*acme.Challenge{challenge}
 	}
 
 	// Determine authorization status based on challenges
