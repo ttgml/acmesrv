@@ -141,5 +141,5 @@ func (h *HandlerGroup) HandleAuthz(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Return authorization details
-	h.RespondWithJSON(w, http.StatusOK, authzResponse)
+	h.RespondWithJSON(w, r, http.StatusOK, authzResponse)
 }

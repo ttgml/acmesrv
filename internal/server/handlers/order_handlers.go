@@ -123,7 +123,7 @@ func (h *HandlerGroup) HandleNewOrder(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Return order details
-	h.RespondWithJSON(w, http.StatusCreated, orderResponse)
+	h.RespondWithJSON(w, r, http.StatusCreated, orderResponse)
 }
 
 // HandleOrder handles the ACME order endpoint
@@ -205,7 +205,7 @@ func (h *HandlerGroup) HandleOrder(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Return order details
-	h.RespondWithJSON(w, http.StatusOK, orderResponse)
+	h.RespondWithJSON(w, r, http.StatusOK, orderResponse)
 }
 
 // HandleGetOrder handles GET requests for order details
@@ -267,7 +267,7 @@ func (h *HandlerGroup) HandleGetOrder(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Return order details
-	h.RespondWithJSON(w, http.StatusOK, orderResponse)
+	h.RespondWithJSON(w, r, http.StatusOK, orderResponse)
 }
 
 // HandleFinalizeOrder handles the ACME order finalize endpoint
@@ -371,5 +371,5 @@ func (h *HandlerGroup) HandleFinalizeOrder(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Return order details
-	h.RespondWithJSON(w, http.StatusOK, orderResponse)
+	h.RespondWithJSON(w, r, http.StatusOK, orderResponse)
 }

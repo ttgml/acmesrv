@@ -166,8 +166,19 @@ func (h *HandlerGroup) ParseJWSRequest(r *http.Request) (map[string]interface{},
 	return validatedJWS, nil
 }
 
+// SetCommonHeaders sets common ACME response headers including Link to directory
+func (h *HandlerGroup) SetCommonHeaders(w http.ResponseWriter, r *http.Request) {
+	// Set Link header pointing to directory (index relation)
+	// This mimics Let's Encrypt's behavior: Link: <https://acme-v02.api.letsencrypt.org/directory>;rel="index"
+	baseURL := h.GetBaseURL(r)
+	directoryURL := fmt.Sprintf("%s/directory", baseURL)
+	w.Header().Set("Link", fmt.Sprintf("<%s>;rel=\"index\"", directoryURL))
+}
+
 // RespondWithJSON sends a JSON response with the specified status code
-func (h *HandlerGroup) RespondWithJSON(w http.ResponseWriter, statusCode int, data interface{}) {
+func (h *HandlerGroup) RespondWithJSON(w http.ResponseWriter, r *http.Request, statusCode int, data interface{}) {
+	// Set Link header pointing to directory (index relation)
+	h.SetCommonHeaders(w, r)
 	// Set Content-Type header
 	w.Header().Set("Content-Type", "application/json")
 	// Set status code

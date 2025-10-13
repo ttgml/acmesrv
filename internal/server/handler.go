@@ -78,6 +78,9 @@ func (h *Handler) handleDirectory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Set common ACME headers including Link to directory
+	h.handlers.SetCommonHeaders(w, r)
+
 	// Get base URL
 	baseURL := h.handlers.GetBaseURL(r)
 
@@ -85,7 +88,7 @@ func (h *Handler) handleDirectory(w http.ResponseWriter, r *http.Request) {
 	directory := h.handlers.Service.Directory(baseURL)
 
 	// Return directory
-	h.handlers.RespondWithJSON(w, http.StatusOK, directory)
+	h.handlers.RespondWithJSON(w, r, http.StatusOK, directory)
 }
 
 // handleOrder handles the ACME order endpoint with method dispatch

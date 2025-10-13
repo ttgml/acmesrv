@@ -149,9 +149,9 @@ func (h *HandlerGroup) processAccountUpdate(w http.ResponseWriter, r *http.Reque
 		}
 
 		// Return a success response with deactivated status
-		h.RespondWithJSON(w, http.StatusOK, map[string]interface{}{
-			"status": "deactivated",
-		})
+	h.RespondWithJSON(w, r, http.StatusOK, map[string]interface{}{
+		"status": "deactivated",
+	})
 		return
 	}
 
@@ -194,7 +194,7 @@ func (h *HandlerGroup) processAccountUpdate(w http.ResponseWriter, r *http.Reque
 	}
 
 	// Return updated account details
-	h.RespondWithJSON(w, http.StatusOK, accountMap)
+	h.RespondWithJSON(w, r, http.StatusOK, accountMap)
 }
 
 // HandleNewAccount handles the ACME new account endpoint
@@ -435,7 +435,7 @@ func (h *HandlerGroup) HandleNewAccount(w http.ResponseWriter, r *http.Request) 
 			}
 
 			// Return existing account details
-			h.RespondWithJSON(w, http.StatusOK, accountMap)
+			h.RespondWithJSON(w, r, http.StatusOK, accountMap)
 		} else {
 			// Even if account doesn't exist, we need to set Location header
 			// as Certbot client expects it
@@ -495,7 +495,7 @@ func (h *HandlerGroup) HandleNewAccount(w http.ResponseWriter, r *http.Request) 
 					}
 
 					// Return existing account details with 200 status
-					h.RespondWithJSON(w, http.StatusOK, accountMap)
+					h.RespondWithJSON(w, r, http.StatusOK, accountMap)
 					return
 				}
 			}
@@ -530,7 +530,7 @@ func (h *HandlerGroup) HandleNewAccount(w http.ResponseWriter, r *http.Request) 
 		}
 
 		// Return account details with properly formatted key
-		h.RespondWithJSON(w, http.StatusCreated, accountMap)
+		h.RespondWithJSON(w, r, http.StatusCreated, accountMap)
 		return
 	} else {
 		// For onlyReturnExisting requests, handle potential unregister for non-existent account
@@ -553,9 +553,9 @@ func (h *HandlerGroup) HandleNewAccount(w http.ResponseWriter, r *http.Request) 
 			w.Header().Set("Location", fmt.Sprintf("%s/account/%s", baseURL, accountID))
 
 			// Return successful response with deactivated status
-			h.RespondWithJSON(w, http.StatusOK, map[string]interface{}{
-				"status": "deactivated",
-			})
+		h.RespondWithJSON(w, r, http.StatusOK, map[string]interface{}{
+			"status": "deactivated",
+		})
 			return
 		} else {
 			// If account exists and onlyReturnExisting is true, return the existing account
@@ -587,7 +587,7 @@ func (h *HandlerGroup) HandleNewAccount(w http.ResponseWriter, r *http.Request) 
 			}
 
 			// Return existing account details
-			h.RespondWithJSON(w, http.StatusOK, accountMap)
+		h.RespondWithJSON(w, r, http.StatusOK, accountMap)
 			return
 		}
 	}

@@ -82,7 +82,7 @@ func (h *HandlerGroup) HandleChallenge(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Link", fmt.Sprintf("<%s>; rel=\"up\"", authzURL))
 
 	// Return challenge details
-	h.RespondWithJSON(w, http.StatusOK, challengeResponse)
+	h.RespondWithJSON(w, r, http.StatusOK, challengeResponse)
 }
 
 // HandleHTTP01Challenge handles the HTTP-01 challenge validation requests
