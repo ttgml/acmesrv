@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
@@ -16,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -272,6 +274,71 @@ func (s *Service) NewAccount(jwk map[string]interface{}, contact []string, _ boo
 	}
 
 	return account, nil
+}
+
+// validateCSRAgainstOrder validates that the CSR contains only domains from the order
+func (s *Service) validateCSRAgainstOrder(csr *x509.CertificateRequest, order *Order) error {
+	// Get the list of domains from the order identifiers
+	orderDomains := make(map[string]bool)
+	for _, identifier := range order.Identifiers {
+		if identifier.Type == "dns" {
+			domain := identifier.Value
+			// Handle wildcard domains
+			if strings.HasPrefix(domain, "*.") {
+				// For wildcard domains, we need to check both the wildcard and the base domain
+				baseDomain := domain[2:] // Remove "*."
+				orderDomains[domain] = true
+				orderDomains[baseDomain] = true
+			} else {
+				orderDomains[domain] = true
+			}
+		}
+	}
+
+	// Get domains from CSR
+	csrDomains := make(map[string]bool)
+	
+	// Add the common name
+	if csr.Subject.CommonName != "" {
+		csrDomains[csr.Subject.CommonName] = true
+	}
+	
+	// Add SANs (Subject Alternative Names)
+	for _, ext := range csr.Extensions {
+		if ext.Id.Equal([]int{2, 5, 29, 17}) { // OID for SubjectAltName
+			var sanExtension struct {
+				DNSNames []string `asn1:"optional,tag:2"`
+			}
+			_, err := asn1.Unmarshal(ext.Value, &sanExtension)
+			if err == nil {
+				for _, dnsName := range sanExtension.DNSNames {
+					csrDomains[dnsName] = true
+				}
+			}
+		}
+	}
+
+	// Check that all CSR domains are in the order
+	for domain := range csrDomains {
+		if !orderDomains[domain] {
+			return fmt.Errorf("domain '%s' in CSR is not in the order identifiers", domain)
+		}
+	}
+
+	// Check that at least one domain from the order is in the CSR
+	hasMatchingDomain := false
+	for domain := range orderDomains {
+		if csrDomains[domain] {
+			hasMatchingDomain = true
+			break
+		}
+	}
+
+	if !hasMatchingDomain {
+		return fmt.Errorf("CSR must contain at least one domain from the order identifiers")
+	}
+
+	return nil
 }
 
 // GetChallengesByOrderID returns all challenges for an order
@@ -572,19 +639,41 @@ func (s *Service) ValidateChallenge(challengeID string) (*Challenge, error) {
 		return nil, fmt.Errorf("failed to get challenges: %v", err)
 	}
 
-	allValid := true
+	// Group challenges by identifier index
+	challengesByIdentifier := make(map[int][]*Challenge)
 	for _, ch := range allChallenges {
-		if ch.Status != "valid" {
-			allValid = false
+		challengesByIdentifier[ch.IdentifierIndex] = append(challengesByIdentifier[ch.IdentifierIndex], ch)
+	}
+
+	// Check if each identifier has at least one valid challenge
+	allIdentifiersValid := true
+	for identifierIndex, identifierChallenges := range challengesByIdentifier {
+		// For this identifier, check if at least one challenge is valid
+		hasValidChallenge := false
+		for _, ch := range identifierChallenges {
+			if ch.Status == "valid" {
+				hasValidChallenge = true
+				break
+			}
+		}
+		
+		if !hasValidChallenge {
+			log.Printf("Identifier index %d has no valid challenges", identifierIndex)
+			allIdentifiersValid = false
 			break
 		}
 	}
 
-	// If all challenges are valid, update order status to ready
-	if allValid {
+	// If all identifiers have at least one valid challenge, update order status to ready
+	if allIdentifiersValid && order.Status != "ready" {
+		log.Printf("All identifiers have at least one valid challenge, updating order %s to ready", order.ID)
 		if err := s.UpdateOrderStatus(order.ID, "ready"); err != nil {
 			return nil, fmt.Errorf("failed to update order status: %v", err)
 		}
+	} else if !allIdentifiersValid {
+		log.Printf("Not all identifiers have valid challenges yet, order %s remains pending", order.ID)
+	} else {
+		log.Printf("Order %s is already ready", order.ID)
 	}
 
 	return challenge, nil
@@ -612,6 +701,11 @@ func (s *Service) FinalizeOrder(orderID string, csr []byte) (string, error) {
 	// Verify CSR
 	if err := x509csr.CheckSignature(); err != nil {
 		return "", errors.New("CSR signature verification failed: " + err.Error())
+	}
+
+	// 验证CSR中的域名与订单中的标识符匹配
+	if err := s.validateCSRAgainstOrder(x509csr, order); err != nil {
+		return "", fmt.Errorf("CSR validation failed: %v", err)
 	}
 
 	// Issue certificate
