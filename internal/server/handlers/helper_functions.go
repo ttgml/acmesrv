@@ -104,7 +104,7 @@ func (h *HandlerGroup) ParseJWSRequest(r *http.Request) (map[string]interface{},
 		return nil, fmt.Errorf("Invalid payload format")
 	}
 
-	if h.Debug {
+	if h.Debug && payloadStr != "" {
 		log.Printf("[DEBUG] Raw payload string: %s", payloadStr)
 	}
 
@@ -135,7 +135,7 @@ func (h *HandlerGroup) ParseJWSRequest(r *http.Request) (map[string]interface{},
 		return nil, fmt.Errorf("Invalid payload encoding: %v", err)
 	}
 
-	if h.Debug {
+	if h.Debug && len(payloadData) > 0 {
 		log.Printf("[DEBUG] Decoded payload data: %s", string(payloadData))
 	}
 
@@ -200,10 +200,8 @@ func (h *HandlerGroup) HandleError(w http.ResponseWriter, r *http.Request, statu
 	// Set common ACME headers including Link to directory
 	h.SetCommonHeaders(w, r)
 
-	// Debug logging for errors
-	if h.Debug {
-		log.Printf("[ERROR] %d: %s", statusCode, message)
-	}
+	// Always log errors for debugging
+	log.Printf("[ERROR] %d: %s", statusCode, message)
 
 	// Set Content-Type header
 	w.Header().Set("Content-Type", "application/problem+json")
