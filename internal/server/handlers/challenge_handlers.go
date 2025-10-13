@@ -11,21 +11,21 @@ import (
 // HandleChallenge handles the ACME challenge endpoint for updating challenge status
 func (h *HandlerGroup) HandleChallenge(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
-		h.HandleError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		h.HandleError(w, r, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
 
 	// Extract challenge ID from URL
 	challengeID := strings.TrimPrefix(r.URL.Path, "/challenge/")
 	if challengeID == "" || strings.Contains(challengeID, "/") {
-		h.HandleError(w, http.StatusBadRequest, "Invalid challenge ID")
+		h.HandleError(w, r, http.StatusBadRequest, "Invalid challenge ID")
 		return
 	}
 
 	// Parse JWS request
 	jws, err := h.ParseJWSRequest(r)
 	if err != nil {
-		h.HandleError(w, http.StatusBadRequest, err.Error())
+		h.HandleError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -45,14 +45,14 @@ func (h *HandlerGroup) HandleChallenge(w http.ResponseWriter, r *http.Request) {
 	// Extract account ID from JWS (but don't use it as ValidateChallenge doesn't need it)
 	_, err = h.GetAccountIDFromJWS(jws)
 	if err != nil {
-		h.HandleError(w, http.StatusUnauthorized, err.Error())
+		h.HandleError(w, r, http.StatusUnauthorized, err.Error())
 		return
 	}
 
 	// Validate challenge - it only returns error, not the challenge itself
 	challenge, err := h.Service.ValidateChallenge(challengeID)
 	if err != nil {
-		h.HandleError(w, http.StatusNotFound, err.Error())
+		h.HandleError(w, r, http.StatusNotFound, err.Error())
 		return
 	}
 
@@ -88,14 +88,14 @@ func (h *HandlerGroup) HandleChallenge(w http.ResponseWriter, r *http.Request) {
 // HandleHTTP01Challenge handles the HTTP-01 challenge validation requests
 func (h *HandlerGroup) HandleHTTP01Challenge(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "GET" {
-		h.HandleError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		h.HandleError(w, r, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
 
 	// Extract token from URL path
 	token := strings.TrimPrefix(r.URL.Path, "/.well-known/acme-challenge/")
 	if token == "" {
-		h.HandleError(w, http.StatusBadRequest, "Invalid token")
+		h.HandleError(w, r, http.StatusBadRequest, "Invalid token")
 		return
 	}
 
@@ -117,5 +117,5 @@ func (h *HandlerGroup) HandleHTTP01Challenge(w http.ResponseWriter, r *http.Requ
 	}
 
 	// If token is empty or not found, return 404
-	h.HandleError(w, http.StatusNotFound, "Challenge not found")
+	h.HandleError(w, r, http.StatusNotFound, "Challenge not found")
 }

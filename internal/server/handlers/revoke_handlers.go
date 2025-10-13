@@ -12,14 +12,14 @@ import (
 // HandleRevokeCert handles the ACME certificate revocation endpoint
 func (h *HandlerGroup) HandleRevokeCert(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
-		h.HandleError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		h.HandleError(w, r, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
 
 	// Parse JWS request
 	jws, err := h.ParseJWSRequest(r)
 	if err != nil {
-		h.HandleError(w, http.StatusBadRequest, err.Error())
+		h.HandleError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -41,7 +41,7 @@ func (h *HandlerGroup) HandleRevokeCert(w http.ResponseWriter, r *http.Request) 
 	// Get payload
 	payload, ok := jws["payload"].(map[string]interface{})
 	if !ok {
-		h.HandleError(w, http.StatusBadRequest, "Invalid payload format")
+		h.HandleError(w, r, http.StatusBadRequest, "Invalid payload format")
 		return
 	}
 
@@ -63,11 +63,11 @@ func (h *HandlerGroup) HandleRevokeCert(w http.ResponseWriter, r *http.Request) 
 	if certField, ok := payload["certificate"].(string); ok && certField != "" {
 		certData, err = base64.RawURLEncoding.DecodeString(certField)
 		if err != nil {
-			h.HandleError(w, http.StatusBadRequest, "Invalid certificate encoding: "+err.Error())
-			return
+			h.HandleError(w, r, http.StatusBadRequest, "Invalid certificate encoding: "+err.Error())
+		return
 		}
 	} else {
-		h.HandleError(w, http.StatusBadRequest, "Missing certificate field")
+		h.HandleError(w, r, http.StatusBadRequest, "Missing certificate field")
 		return
 	}
 
@@ -76,8 +76,8 @@ func (h *HandlerGroup) HandleRevokeCert(w http.ResponseWriter, r *http.Request) 
 		reason = int(reasonField)
 		// Validate reason code
 		if reason < 0 || reason > 10 {
-			h.HandleError(w, http.StatusBadRequest, "Invalid revocation reason code")
-			return
+			h.HandleError(w, r, http.StatusBadRequest, "Invalid revocation reason code")
+		return
 		}
 	}
 
@@ -99,47 +99,47 @@ func (h *HandlerGroup) HandleRevokeCert(w http.ResponseWriter, r *http.Request) 
 		// Parse the certificate to get the public key
 		cert, err := x509.ParseCertificate(certData)
 		if err != nil {
-			h.HandleError(w, http.StatusBadRequest, "Invalid certificate data: "+err.Error())
-			return
+			h.HandleError(w, r, http.StatusBadRequest, "Invalid certificate data: "+err.Error())
+		return
 		}
 
 		// Get the signing key from the JWS
 		protectedVal, ok := jws["protected"]
 		if !ok {
-			h.HandleError(w, http.StatusBadRequest, "Missing protected header")
-			return
+			h.HandleError(w, r, http.StatusBadRequest, "Missing protected header")
+		return
 		}
 
 		protectedJSON, ok := protectedVal.(map[string]interface{})
 		if !ok {
-			h.HandleError(w, http.StatusBadRequest, "Invalid protected header format")
-			return
+			h.HandleError(w, r, http.StatusBadRequest, "Invalid protected header format")
+		return
 		}
 
 		// Get JWK from protected header
 		jwkVal, ok := protectedJSON["jwk"]
 		if !ok {
-			h.HandleError(w, http.StatusBadRequest, "Certificate key revocation requires JWK in protected header")
-			return
+			h.HandleError(w, r, http.StatusBadRequest, "Certificate key revocation requires JWK in protected header")
+		return
 		}
 
 		jwk, ok := jwkVal.(map[string]interface{})
 		if !ok {
-			h.HandleError(w, http.StatusBadRequest, "Invalid JWK format")
-			return
+			h.HandleError(w, r, http.StatusBadRequest, "Invalid JWK format")
+		return
 		}
 
 		// Convert JWK to public key
 		signingKey, err := h.jwkToPublicKey(jwk)
 		if err != nil {
-			h.HandleError(w, http.StatusBadRequest, "Failed to convert JWK to public key: "+err.Error())
-			return
+			h.HandleError(w, r, http.StatusBadRequest, "Failed to convert JWK to public key: "+err.Error())
+		return
 		}
 
 		// Compare the signing key with the certificate's public key
 		if !h.publicKeysEqual(signingKey, cert.PublicKey) {
-			h.HandleError(w, http.StatusUnauthorized, "Signing key does not match certificate key")
-			return
+			h.HandleError(w, r, http.StatusUnauthorized, "Signing key does not match certificate key")
+		return
 		}
 
 		// For certificate key revocation, we need to find the account that issued this certificate
@@ -158,8 +158,8 @@ func (h *HandlerGroup) HandleRevokeCert(w http.ResponseWriter, r *http.Request) 
 			if h.Debug {
 				log.Printf("[DEBUG] Certificate not found in database: %v", err)
 			}
-			h.HandleError(w, http.StatusBadRequest, "Certificate was not issued by this CA")
-			return
+			h.HandleError(w, r, http.StatusBadRequest, "Certificate was not issued by this CA")
+		return
 		}
 		
 		// Get the order associated with this certificate
@@ -168,8 +168,8 @@ func (h *HandlerGroup) HandleRevokeCert(w http.ResponseWriter, r *http.Request) 
 			if h.Debug {
 				log.Printf("[DEBUG] Order not found for certificate: %v", err)
 			}
-			h.HandleError(w, http.StatusInternalServerError, "Failed to find order for certificate")
-			return
+			h.HandleError(w, r, http.StatusInternalServerError, "Failed to find order for certificate")
+		return
 		}
 		
 		// Use the account ID from the order
@@ -202,17 +202,17 @@ func (h *HandlerGroup) HandleRevokeCert(w http.ResponseWriter, r *http.Request) 
 			w.Write([]byte("{}"))
 			return
 		case "certificate was not issued by this CA":
-			h.HandleError(w, http.StatusBadRequest, "Certificate was not issued by this CA")
-			return
+			h.HandleError(w, r, http.StatusBadRequest, "Certificate was not issued by this CA")
+		return
 		case "account does not have authority to revoke this certificate":
-			h.HandleError(w, http.StatusUnauthorized, "Account does not have authority to revoke this certificate")
-			return
+			h.HandleError(w, r, http.StatusUnauthorized, "Account does not have authority to revoke this certificate")
+		return
 		default:
 			if h.Debug {
 				log.Printf("[ERROR] Certificate revocation failed: %v", err)
 			}
-			h.HandleError(w, http.StatusInternalServerError, "Certificate revocation failed")
-			return
+			h.HandleError(w, r, http.StatusInternalServerError, "Certificate revocation failed")
+		return
 		}
 	}
 	

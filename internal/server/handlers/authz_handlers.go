@@ -13,14 +13,14 @@ import (
 // HandleAuthz handles the ACME authorization endpoint
 func (h *HandlerGroup) HandleAuthz(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" && r.Method != "GET" {
-		h.HandleError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		h.HandleError(w, r, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
 
 	// Extract authorization ID from URL
 	authzID := strings.TrimPrefix(r.URL.Path, "/authz/")
 	if authzID == "" || strings.Contains(authzID, "/") {
-		h.HandleError(w, http.StatusBadRequest, "Invalid authorization ID")
+		h.HandleError(w, r, http.StatusBadRequest, "Invalid authorization ID")
 		return
 	}
 
@@ -32,15 +32,15 @@ func (h *HandlerGroup) HandleAuthz(w http.ResponseWriter, r *http.Request) {
 		// Parse JWS request
 		jws, err := h.ParseJWSRequest(r)
 		if err != nil {
-			h.HandleError(w, http.StatusBadRequest, err.Error())
-			return
+			h.HandleError(w, r, http.StatusBadRequest, err.Error())
+		return
 		}
 
 		// Extract account ID from JWS
 		accountID, err = h.GetAccountIDFromJWS(jws)
 		if err != nil {
-			h.HandleError(w, http.StatusUnauthorized, err.Error())
-			return
+			h.HandleError(w, r, http.StatusUnauthorized, err.Error())
+		return
 		}
 	}
 
@@ -59,7 +59,7 @@ func (h *HandlerGroup) HandleAuthz(w http.ResponseWriter, r *http.Request) {
 	// Find the last dash to split orderID from the random suffix
 	lastDashIndex := strings.LastIndex(authzID, "-")
 	if lastDashIndex == -1 {
-		h.HandleError(w, http.StatusBadRequest, "Invalid authorization ID format")
+		h.HandleError(w, r, http.StatusBadRequest, "Invalid authorization ID format")
 		return
 	}
 	orderID := authzID[:lastDashIndex]
@@ -78,13 +78,13 @@ func (h *HandlerGroup) HandleAuthz(w http.ResponseWriter, r *http.Request) {
 	// Using GetOrderByID from helper functions
 	order, err := h.GetOrderByID(orderID)
 	if err != nil {
-		h.HandleError(w, http.StatusNotFound, "Order not found")
+		h.HandleError(w, r, http.StatusNotFound, "Order not found")
 		return
 	}
 
 	// If account ID is provided (POST request), verify ownership
 	if accountID != "" && order.AccountID != accountID {
-		h.HandleError(w, http.StatusUnauthorized, "Unauthorized")
+		h.HandleError(w, r, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
 
@@ -97,7 +97,7 @@ func (h *HandlerGroup) HandleAuthz(w http.ResponseWriter, r *http.Request) {
 	// Get all challenges for this order
 	challenges, err := h.Service.GetChallengesByOrderID(orderID)
 	if err != nil {
-		h.HandleError(w, http.StatusInternalServerError, err.Error())
+		h.HandleError(w, r, http.StatusInternalServerError, err.Error())
 		return
 	}
 
@@ -105,8 +105,8 @@ func (h *HandlerGroup) HandleAuthz(w http.ResponseWriter, r *http.Request) {
 	if len(challenges) == 0 {
 		challenge, err := h.Service.CreateChallenge(orderID, "http-01")
 		if err != nil {
-			h.HandleError(w, http.StatusInternalServerError, err.Error())
-			return
+			h.HandleError(w, r, http.StatusInternalServerError, err.Error())
+		return
 		}
 		challenges = []*acme.Challenge{challenge}
 	}

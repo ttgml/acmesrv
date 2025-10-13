@@ -14,14 +14,14 @@ import (
 func (h *HandlerGroup) HandleCertificate(w http.ResponseWriter, r *http.Request) {
 	// ACME客户端使用POST-as-GET方法获取证书
 	if r.Method != "GET" && r.Method != "POST" {
-		h.HandleError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		h.HandleError(w, r, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
 
 	// Extract certificate ID from URL
 	certificateID := strings.TrimPrefix(r.URL.Path, "/cert/")
 	if certificateID == "" || strings.Contains(certificateID, "/") {
-		h.HandleError(w, http.StatusBadRequest, "Invalid certificate ID")
+		h.HandleError(w, r, http.StatusBadRequest, "Invalid certificate ID")
 		return
 	}
 
@@ -37,9 +37,9 @@ func (h *HandlerGroup) HandleCertificate(w http.ResponseWriter, r *http.Request)
 	certificate, err := h.Service.GetCertificateByID(certificateID)
 	if err != nil {
 		if strings.Contains(err.Error(), "not found") {
-			h.HandleError(w, http.StatusNotFound, "Certificate not found")
+			h.HandleError(w, r, http.StatusNotFound, "Certificate not found")
 		} else {
-			h.HandleError(w, http.StatusInternalServerError, "Failed to retrieve certificate")
+			h.HandleError(w, r, http.StatusInternalServerError, "Failed to retrieve certificate")
 		}
 		return
 	}
@@ -53,7 +53,7 @@ func (h *HandlerGroup) HandleCertificate(w http.ResponseWriter, r *http.Request)
 			if err == nil {
 				serialNumber := cert.SerialNumber.String()
 				if acmeService.IsCertificateRevoked(serialNumber) {
-					h.HandleError(w, http.StatusBadRequest, "Certificate has been revoked")
+					h.HandleError(w, r, http.StatusBadRequest, "Certificate has been revoked")
 					return
 				}
 			}

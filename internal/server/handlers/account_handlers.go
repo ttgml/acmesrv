@@ -14,14 +14,14 @@ import (
 // HandleAccount handles the ACME account endpoint for updates
 func (h *HandlerGroup) HandleAccount(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
-		h.HandleError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		h.HandleError(w, r, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
 
 	// Parse JWS request
 	jws, err := h.ParseJWSRequest(r)
 	if err != nil {
-		h.HandleError(w, http.StatusBadRequest, err.Error())
+		h.HandleError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -157,7 +157,7 @@ func (h *HandlerGroup) processAccountUpdate(w http.ResponseWriter, r *http.Reque
 
 	// For other operations, we still need a valid account
 	if !exists {
-		h.HandleError(w, http.StatusNotFound, "account not found")
+		h.HandleError(w, r, http.StatusNotFound, "account not found")
 		return
 	}
 	accountID = account.ID
@@ -165,7 +165,7 @@ func (h *HandlerGroup) processAccountUpdate(w http.ResponseWriter, r *http.Reque
 	// Update account
 	updatedAccount, err := h.Service.UpdateAccount(accountID, payload)
 	if err != nil {
-		h.HandleError(w, http.StatusNotFound, err.Error())
+		h.HandleError(w, r, http.StatusNotFound, err.Error())
 		return
 	}
 	account = updatedAccount
@@ -200,14 +200,14 @@ func (h *HandlerGroup) processAccountUpdate(w http.ResponseWriter, r *http.Reque
 // HandleNewAccount handles the ACME new account endpoint
 func (h *HandlerGroup) HandleNewAccount(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
-		h.HandleError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		h.HandleError(w, r, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
 
 	// Parse JWS request
 	jws, err := h.ParseJWSRequest(r)
 	if err != nil {
-		h.HandleError(w, http.StatusBadRequest, err.Error())
+		h.HandleError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -357,7 +357,7 @@ func (h *HandlerGroup) HandleNewAccount(w http.ResponseWriter, r *http.Request) 
 
 	// If still no JWK found, return error
 	if jwk == nil {
-		h.HandleError(w, http.StatusBadRequest, "Missing or invalid JWK")
+		h.HandleError(w, r, http.StatusBadRequest, "Missing or invalid JWK")
 		return
 	}
 
@@ -376,7 +376,7 @@ func (h *HandlerGroup) HandleNewAccount(w http.ResponseWriter, r *http.Request) 
 			}
 		} else {
 			// ACME协议要求contact必须是字符串数组，拒绝其他类型
-			h.HandleError(w, http.StatusBadRequest, "contact field must be an array of strings")
+			h.HandleError(w, r, http.StatusBadRequest, "contact field must be an array of strings")
 			return
 		}
 	} else {
@@ -390,7 +390,7 @@ func (h *HandlerGroup) HandleNewAccount(w http.ResponseWriter, r *http.Request) 
 		}
 	} else {
 		// ACME协议要求必须提供termsOfServiceAgreed字段
-		h.HandleError(w, http.StatusBadRequest, "termsOfServiceAgreed field is required")
+		h.HandleError(w, r, http.StatusBadRequest, "termsOfServiceAgreed field is required")
 		return
 	}
 
@@ -499,7 +499,7 @@ func (h *HandlerGroup) HandleNewAccount(w http.ResponseWriter, r *http.Request) 
 					return
 				}
 			}
-			h.HandleError(w, http.StatusConflict, err.Error())
+			h.HandleError(w, r, http.StatusConflict, err.Error())
 			return
 		}
 

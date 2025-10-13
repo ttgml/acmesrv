@@ -196,7 +196,10 @@ func (h *HandlerGroup) RespondWithJSON(w http.ResponseWriter, r *http.Request, s
 }
 
 // HandleError sends an error response with the specified status code
-func (h *HandlerGroup) HandleError(w http.ResponseWriter, statusCode int, message string) {
+func (h *HandlerGroup) HandleError(w http.ResponseWriter, r *http.Request, statusCode int, message string) {
+	// Set common ACME headers including Link to directory
+	h.SetCommonHeaders(w, r)
+	
 	// Debug logging for errors
 	if h.Debug {
 		log.Printf("[ERROR] %d: %s", statusCode, message)

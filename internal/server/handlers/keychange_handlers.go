@@ -20,28 +20,28 @@ type KeyChangeRequest struct {
 // HandleKeyChange handles the ACME key change endpoint
 func (h *HandlerGroup) HandleKeyChange(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
-		h.HandleError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		h.HandleError(w, r, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
 
 	// Parse JWS request
 	jws, err := h.ParseJWSRequest(r)
 	if err != nil {
-		h.HandleError(w, http.StatusBadRequest, err.Error())
+		h.HandleError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
 
 	// Extract account ID from JWS (using old key)
 	accountID, err := h.GetAccountIDFromJWS(jws)
 	if err != nil {
-		h.HandleError(w, http.StatusUnauthorized, err.Error())
+		h.HandleError(w, r, http.StatusUnauthorized, err.Error())
 		return
 	}
 
 	// Get payload
 	payload, ok := jws["payload"].(map[string]interface{})
 	if !ok {
-		h.HandleError(w, http.StatusBadRequest, "Invalid payload format")
+		h.HandleError(w, r, http.StatusBadRequest, "Invalid payload format")
 		return
 	}
 
@@ -58,25 +58,25 @@ func (h *HandlerGroup) HandleKeyChange(w http.ResponseWriter, r *http.Request) {
 	// Parse key change request
 	keyChangeReq, err := h.parseKeyChangeRequest(payload)
 	if err != nil {
-		h.HandleError(w, http.StatusBadRequest, err.Error())
+		h.HandleError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
 
 	// Validate that the old key in the payload matches the key used to sign the JWS
 	if err := h.validateKeyMatch(accountID, keyChangeReq.OldKey); err != nil {
-		h.HandleError(w, http.StatusUnauthorized, err.Error())
+		h.HandleError(w, r, http.StatusUnauthorized, err.Error())
 		return
 	}
 
 	// Validate the new key
 	if err := h.validateJWK(keyChangeReq.NewKey); err != nil {
-		h.HandleError(w, http.StatusBadRequest, err.Error())
+		h.HandleError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
 
 	// Check that old and new keys are different
 	if err := h.validateKeysAreDifferent(keyChangeReq.OldKey, keyChangeReq.NewKey); err != nil {
-		h.HandleError(w, http.StatusBadRequest, err.Error())
+		h.HandleError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -84,16 +84,16 @@ func (h *HandlerGroup) HandleKeyChange(w http.ResponseWriter, r *http.Request) {
 	if err := h.Service.UpdateAccountKey(accountID, keyChangeReq.NewKey); err != nil {
 		switch err.Error() {
 		case "account not found":
-			h.HandleError(w, http.StatusNotFound, "Account not found")
+			h.HandleError(w, r, http.StatusNotFound, "Account not found")
 		case "account is not valid":
-			h.HandleError(w, http.StatusBadRequest, "Account is not valid")
+			h.HandleError(w, r, http.StatusBadRequest, "Account is not valid")
 		case "account with the new key already exists":
-			h.HandleError(w, http.StatusBadRequest, "Account with the new key already exists")
+			h.HandleError(w, r, http.StatusBadRequest, "Account with the new key already exists")
 		default:
 			if h.Debug {
 				log.Printf("[ERROR] Key change failed: %v", err)
 			}
-			h.HandleError(w, http.StatusInternalServerError, "Key change failed")
+			h.HandleError(w, r, http.StatusInternalServerError, "Key change failed")
 		}
 		return
 	}

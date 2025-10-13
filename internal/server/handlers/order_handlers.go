@@ -15,14 +15,14 @@ import (
 // HandleNewOrder handles the ACME new order endpoint
 func (h *HandlerGroup) HandleNewOrder(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
-		h.HandleError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		h.HandleError(w, r, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
 
 	// Parse JWS request
 	jws, err := h.ParseJWSRequest(r)
 	if err != nil {
-		h.HandleError(w, http.StatusBadRequest, err.Error())
+		h.HandleError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -42,12 +42,12 @@ func (h *HandlerGroup) HandleNewOrder(w http.ResponseWriter, r *http.Request) {
 	// Get payload with safe type checking
 	payloadVal, ok := jws["payload"]
 	if !ok || payloadVal == nil {
-		h.HandleError(w, http.StatusBadRequest, "Missing payload")
+		h.HandleError(w, r, http.StatusBadRequest, "Missing payload")
 		return
 	}
 	payload, ok := payloadVal.(map[string]interface{})
 	if !ok {
-		h.HandleError(w, http.StatusBadRequest, "Invalid payload format")
+		h.HandleError(w, r, http.StatusBadRequest, "Invalid payload format")
 		return
 	}
 
@@ -73,21 +73,21 @@ func (h *HandlerGroup) HandleNewOrder(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if len(identifiers) == 0 {
-		h.HandleError(w, http.StatusBadRequest, "Missing or invalid identifiers")
+		h.HandleError(w, r, http.StatusBadRequest, "Missing or invalid identifiers")
 		return
 	}
 
 	// Extract account ID from JWS
 	accountID, err := h.GetAccountIDFromJWS(jws)
 	if err != nil {
-		h.HandleError(w, http.StatusUnauthorized, err.Error())
+		h.HandleError(w, r, http.StatusUnauthorized, err.Error())
 		return
 	}
 
 	// Create new order - 添加缺失的参数
 	order, err := h.Service.NewOrder(accountID, identifiers, "", "")
 	if err != nil {
-		h.HandleError(w, http.StatusBadRequest, err.Error())
+		h.HandleError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -129,41 +129,41 @@ func (h *HandlerGroup) HandleNewOrder(w http.ResponseWriter, r *http.Request) {
 // HandleOrder handles the ACME order endpoint
 func (h *HandlerGroup) HandleOrder(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
-		h.HandleError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		h.HandleError(w, r, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
 
 	// Extract order ID from URL
 	orderID := strings.TrimPrefix(r.URL.Path, "/order/")
 	if orderID == "" || strings.Contains(orderID, "/") {
-		h.HandleError(w, http.StatusBadRequest, "Invalid order ID")
+		h.HandleError(w, r, http.StatusBadRequest, "Invalid order ID")
 		return
 	}
 
 	// Parse JWS request
 	jws, err := h.ParseJWSRequest(r)
 	if err != nil {
-		h.HandleError(w, http.StatusBadRequest, err.Error())
+		h.HandleError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
 
 	// Extract account ID from JWS
 	accountID, err := h.GetAccountIDFromJWS(jws)
 	if err != nil {
-		h.HandleError(w, http.StatusUnauthorized, err.Error())
+		h.HandleError(w, r, http.StatusUnauthorized, err.Error())
 		return
 	}
 
 	// Get order - 使用helper中的方法而不是Service接口中的
 	order, err := h.GetOrderByID(orderID)
 	if err != nil {
-		h.HandleError(w, http.StatusNotFound, "Order not found")
+		h.HandleError(w, r, http.StatusNotFound, "Order not found")
 		return
 	}
 
 	// Verify account ownership
 	if order.AccountID != accountID {
-		h.HandleError(w, http.StatusUnauthorized, "Unauthorized")
+		h.HandleError(w, r, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
 
@@ -211,21 +211,21 @@ func (h *HandlerGroup) HandleOrder(w http.ResponseWriter, r *http.Request) {
 // HandleGetOrder handles GET requests for order details
 func (h *HandlerGroup) HandleGetOrder(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "GET" {
-		h.HandleError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		h.HandleError(w, r, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
 
 	// Extract order ID from URL
 	orderID := strings.TrimPrefix(r.URL.Path, "/order/")
 	if orderID == "" || strings.Contains(orderID, "/") {
-		h.HandleError(w, http.StatusBadRequest, "Invalid order ID")
+		h.HandleError(w, r, http.StatusBadRequest, "Invalid order ID")
 		return
 	}
 
 	// Get order - 使用helper中的方法而不是Service接口中的
 	order, getOrderErr := h.GetOrderByID(orderID)
 	if getOrderErr != nil {
-		h.HandleError(w, http.StatusNotFound, "Order not found")
+		h.HandleError(w, r, http.StatusNotFound, "Order not found")
 		return
 	}
 
@@ -273,35 +273,35 @@ func (h *HandlerGroup) HandleGetOrder(w http.ResponseWriter, r *http.Request) {
 // HandleFinalizeOrder handles the ACME order finalize endpoint
 func (h *HandlerGroup) HandleFinalizeOrder(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
-		h.HandleError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		h.HandleError(w, r, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
 
 	// Extract order ID from URL
 	orderID := strings.TrimPrefix(strings.TrimSuffix(r.URL.Path, "/finalize"), "/order/")
 	if orderID == "" || strings.Contains(orderID, "/") {
-		h.HandleError(w, http.StatusBadRequest, "Invalid order ID")
+		h.HandleError(w, r, http.StatusBadRequest, "Invalid order ID")
 		return
 	}
 
 	// Parse JWS request
 	jws, err := h.ParseJWSRequest(r)
 	if err != nil {
-		h.HandleError(w, http.StatusBadRequest, err.Error())
+		h.HandleError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
 
 	// Extract account ID from JWS
 	accountID, err := h.GetAccountIDFromJWS(jws)
 	if err != nil {
-		h.HandleError(w, http.StatusUnauthorized, err.Error())
+		h.HandleError(w, r, http.StatusUnauthorized, err.Error())
 		return
 	}
 
 	// Get order - 使用helper中的方法而不是Service接口中的
 	_, getOrderErr := h.GetOrderByID(orderID)
 	if getOrderErr != nil {
-		h.HandleError(w, http.StatusNotFound, "Order not found")
+		h.HandleError(w, r, http.StatusNotFound, "Order not found")
 		return
 	}
 
@@ -314,38 +314,38 @@ func (h *HandlerGroup) HandleFinalizeOrder(w http.ResponseWriter, r *http.Reques
 	// Get payload with safe type checking
 	payloadVal, ok := jws["payload"]
 	if !ok || payloadVal == nil {
-		h.HandleError(w, http.StatusBadRequest, "Missing payload")
+		h.HandleError(w, r, http.StatusBadRequest, "Missing payload")
 		return
 	}
 	payload, ok := payloadVal.(map[string]interface{})
 	if !ok {
-		h.HandleError(w, http.StatusBadRequest, "Invalid payload format")
+		h.HandleError(w, r, http.StatusBadRequest, "Invalid payload format")
 		return
 	}
 
 	// Extract CSR
 	csrVal, ok := payload["csr"]
 	if !ok || csrVal == nil {
-		h.HandleError(w, http.StatusBadRequest, "Missing CSR")
+		h.HandleError(w, r, http.StatusBadRequest, "Missing CSR")
 		return
 	}
 	csrStr, ok := csrVal.(string)
 	if !ok {
-		h.HandleError(w, http.StatusBadRequest, "Invalid CSR format")
+		h.HandleError(w, r, http.StatusBadRequest, "Invalid CSR format")
 		return
 	}
 
 	// Decode CSR (base64 URL encoded)
 	csrData, err := base64.RawURLEncoding.DecodeString(csrStr)
 	if err != nil {
-		h.HandleError(w, http.StatusBadRequest, "Invalid CSR encoding")
+		h.HandleError(w, r, http.StatusBadRequest, "Invalid CSR encoding")
 		return
 	}
 
 	// Finalize order - Service.FinalizeOrder返回证书ID字符串
 	certificateID, err := h.Service.FinalizeOrder(orderID, csrData)
 	if err != nil {
-		h.HandleError(w, http.StatusBadRequest, err.Error())
+		h.HandleError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
 

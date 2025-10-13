@@ -74,7 +74,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // handleDirectory handles the ACME directory endpoint
 func (h *Handler) handleDirectory(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "GET" {
-		h.handlers.HandleError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		h.handlers.HandleError(w, r, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
 
@@ -106,6 +106,6 @@ func (h *Handler) handleOrder(w http.ResponseWriter, r *http.Request) {
 	case "POST":
 		h.handlers.HandleOrder(w, r)
 	default:
-		h.handlers.HandleError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		h.handlers.HandleError(w, r, http.StatusMethodNotAllowed, "Method not allowed")
 	}
 }
