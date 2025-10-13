@@ -76,9 +76,8 @@ func (h *HandlerGroup) HandleChallenge(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Set Link header for "up" relation pointing to the authorization
-	// Use the actual order ID from the challenge object
-	// 注意：这里需要知道是哪个具体的授权，暂时使用索引0
-	authzID := fmt.Sprintf("%s-0", challenge.OrderID) // 默认使用第一个授权
+	// Use the actual order ID and identifier index from the challenge object
+	authzID := fmt.Sprintf("%s-%d", challenge.OrderID, challenge.IdentifierIndex)
 	authzURL := fmt.Sprintf("%s/authz/%s", baseURL, authzID)
 	w.Header().Set("Link", fmt.Sprintf("<%s>; rel=\"up\"", authzURL))
 

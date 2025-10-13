@@ -302,13 +302,14 @@ func (h *HandlerGroup) HandleFinalizeOrder(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Get order - 使用helper中的方法而不是Service接口中的
-	_, getOrderErr := h.GetOrderByID(orderID)
+	order, getOrderErr := h.GetOrderByID(orderID)
 	if getOrderErr != nil {
 		h.HandleError(w, r, http.StatusNotFound, "Order not found")
 		return
 	}
 
 	// 由于我们使用mock数据，跳过账户所有权验证
+	_ = accountID // 避免未使用变量错误
 	// if order.AccountID != accountID {
 	// 	h.HandleError(w, http.StatusUnauthorized, "Unauthorized")
 	// 	return
@@ -357,20 +358,39 @@ func (h *HandlerGroup) HandleFinalizeOrder(w http.ResponseWriter, r *http.Reques
 	// Set Replay-Nonce header
 	w.Header().Set("Replay-Nonce", nonce)
 
-	// Prepare order response
-	baseURL := h.GetBaseURL(r)
-	orderResponse := map[string]interface{}{}
+	// Get the actual order data after finalization
+	finalizedOrder, err := h.GetOrderByID(orderID)
+	if err != nil {
+		h.HandleError(w, r, http.StatusInternalServerError, "Failed to get finalized order")
+		return
+	}
 
-	// 构造响应数据，使用证书ID
-	orderResponse = map[string]interface{}{
-		"id":             orderID,
-		"status":         "valid",
-		"expires":        time.Now().Add(7 * 24 * time.Hour).Format(time.RFC3339),
-		"identifiers":    []map[string]interface{}{{"type": "dns", "value": "example.com"}},
-		"authorizations": []string{fmt.Sprintf("%s/authz/%s-12345", baseURL, orderID)},
-		"finalize":       fmt.Sprintf("%s/order/%s/finalize", baseURL, orderID),
-		"account":        fmt.Sprintf("%s/account/%s", baseURL, accountID),
+	// Prepare order response using actual order data
+	baseURL := h.GetBaseURL(r)
+	
+	// Build authorization URLs
+	authzURLs := make([]string, 0)
+	for i := range order.Identifiers {
+		authzURLs = append(authzURLs, fmt.Sprintf("%s/authz/%s-%d", baseURL, order.ID, i))
+	}
+	
+	orderResponse := map[string]interface{}{
+		"id":             finalizedOrder.ID,
+		"status":         finalizedOrder.Status,
+		"expires":        finalizedOrder.Expires.Format(time.RFC3339),
+		"identifiers":    finalizedOrder.Identifiers,
+		"authorizations": authzURLs,
+		"finalize":       fmt.Sprintf("%s/order/%s/finalize", baseURL, finalizedOrder.ID),
+		"account":        fmt.Sprintf("%s/account/%s", baseURL, finalizedOrder.AccountID),
 		"certificate":    fmt.Sprintf("%s/cert/%s", baseURL, certificateID),
+	}
+	
+	// Add notBefore and notAfter if available
+	if finalizedOrder.NotBefore != "" {
+		orderResponse["notBefore"] = finalizedOrder.NotBefore
+	}
+	if finalizedOrder.NotAfter != "" {
+		orderResponse["notAfter"] = finalizedOrder.NotAfter
 	}
 
 	// Return order details

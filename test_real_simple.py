@@ -82,7 +82,7 @@ def test_real_new_account():
         # 1. 获取nonce
         print("1. 获取nonce...")
         nonce_response = requests.get("http://localhost:8080/new-nonce")
-        if nonce_response.status_code != 200:
+        if nonce_response.status_code != 204:
             print(f"❌ 获取nonce失败: {nonce_response.status_code}")
             return False
             

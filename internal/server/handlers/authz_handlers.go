@@ -105,32 +105,44 @@ func (h *HandlerGroup) HandleAuthz(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get all challenges for this order
-	challenges, err := h.Service.GetChallengesByOrderID(orderID)
+	allChallenges, err := h.Service.GetChallengesByOrderID(orderID)
 	if err != nil {
 		h.HandleError(w, r, http.StatusInternalServerError, err.Error())
 		return
 	}
 
-	// If no challenges exist, create challenges for each identifier
-	if len(challenges) == 0 {
-		// Create a challenge for each identifier in the order
-		for i := 0; i < len(order.Identifiers); i++ {
-			challenge, err := h.Service.CreateChallenge(orderID, "http-01", i)
-			if err != nil {
-				h.HandleError(w, r, http.StatusInternalServerError, err.Error())
-				return
-			}
+	// Filter challenges to only include those for this specific authorization index
+	var challenges []*acme.Challenge
+	for _, challenge := range allChallenges {
+		if challenge.IdentifierIndex == authzIndex {
 			challenges = append(challenges, challenge)
 		}
 	}
 
+	// If no challenges exist for this authorization, create one
+	if len(challenges) == 0 {
+		challenge, err := h.Service.CreateChallenge(orderID, "http-01", authzIndex)
+		if err != nil {
+			h.HandleError(w, r, http.StatusInternalServerError, err.Error())
+			return
+		}
+		challenges = append(challenges, challenge)
+	}
+
 	// Determine authorization status based on challenges
 	authzStatus := "pending"
+	hasInvalid := false
 	for _, challenge := range challenges {
 		if challenge.Status == "valid" {
 			authzStatus = "valid"
 			break
+		} else if challenge.Status == "invalid" {
+			hasInvalid = true
 		}
+	}
+	// If no valid challenges but has invalid ones, set status to invalid
+	if authzStatus == "pending" && hasInvalid {
+		authzStatus = "invalid"
 	}
 
 	// Prepare challenges array for response
