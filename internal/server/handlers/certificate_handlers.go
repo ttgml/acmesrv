@@ -65,8 +65,8 @@ func (h *HandlerGroup) HandleCertificate(w http.ResponseWriter, r *http.Request)
 	// Set Replay-Nonce header
 	w.Header().Set("Replay-Nonce", nonce)
 	
-	// Set Content-Type header
-	w.Header().Set("Content-Type", "application/pkix-cert")
+	// Set Content-Type header for PEM certificate chain (ACME standard)
+	w.Header().Set("Content-Type", "application/pem-certificate-chain")
 	
 	// Return certificate data
 	w.Write(certificate.CertificatePEM)

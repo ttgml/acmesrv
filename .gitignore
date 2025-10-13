@@ -5,7 +5,6 @@ acmesrv
 certbot-*
 certs
 *_test.json
-*.sh
 test_jws.json
 .DS_Store
 .lego
