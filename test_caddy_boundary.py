@@ -6,9 +6,13 @@ import base64
 import json
 import requests
 import sys
+import os
 from cryptography.hazmat.primitives import serialization, hashes
 from cryptography.hazmat.primitives.asymmetric import rsa, padding
 from cryptography.hazmat.backends import default_backend
+
+# 配置常量
+DEFAULT_BASE_URL = os.environ.get('ACME_SERVER_URL', 'http://localhost:8080')
 
 def generate_keypair():
     """生成RSA密钥对"""
@@ -65,7 +69,7 @@ def test_caddy_original_payload():
     private_key, n_b64, e_b64 = generate_keypair()
     
     # 获取nonce
-    nonce_response = requests.get("http://localhost:8080/new-nonce")
+    nonce_response = requests.get(f"{DEFAULT_BASE_URL}/new-nonce")
     nonce = nonce_response.headers.get('Replay-Nonce')
     
     # Caddy原始payload格式：包含空status字段
@@ -82,7 +86,7 @@ def test_caddy_original_payload():
             "n": n_b64,
             "e": e_b64
         },
-        "url": "http://localhost:8080/new-account",
+        "url": f"{DEFAULT_BASE_URL}/new-account",
         "nonce": nonce
     }
     
@@ -91,7 +95,7 @@ def test_caddy_original_payload():
     jws = create_jws(private_key, caddy_payload, protected_header)
     
     response = requests.post(
-        "http://localhost:8080/new-account",
+        f"{DEFAULT_BASE_URL}/new-account",
         headers={'Content-Type': 'application/jose+json'},
         data=json.dumps(jws)
     )
@@ -134,7 +138,7 @@ def test_only_return_existing():
     private_key, n_b64, e_b64 = generate_keypair()
     
     # 获取nonce
-    nonce_response = requests.get("http://localhost:8080/new-nonce")
+    nonce_response = requests.get(f"{DEFAULT_BASE_URL}/new-nonce")
     nonce = nonce_response.headers.get('Replay-Nonce')
     
     # onlyReturnExisting payload
@@ -151,14 +155,14 @@ def test_only_return_existing():
             "n": n_b64,
             "e": e_b64
         },
-        "url": "http://localhost:8080/new-account",
+        "url": f"{DEFAULT_BASE_URL}/new-account",
         "nonce": nonce
     }
     
     jws = create_jws(private_key, existing_payload, protected_header)
     
     response = requests.post(
-        "http://localhost:8080/new-account",
+        f"{DEFAULT_BASE_URL}/new-account",
         headers={'Content-Type': 'application/jose+json'},
         data=json.dumps(jws)
     )
@@ -195,7 +199,7 @@ def main():
         
         # 测试基本连接
         print("测试服务连接...")
-        dir_response = requests.get("http://localhost:8080/directory", timeout=5)
+        dir_response = requests.get(f"{DEFAULT_BASE_URL}/directory", timeout=5)
         if dir_response.status_code != 200:
             print("❌ 无法连接到ACME服务")
             return 1

@@ -20,6 +20,11 @@ import (
 	"time"
 )
 
+// 时间配置常量
+const (
+	DefaultNonceExpiration = 15 * time.Minute // Nonce默认过期时间：15分钟
+)
+
 // Account represents an ACME account
 type Account struct {
 	ID        string   `json:"id"`
@@ -109,8 +114,8 @@ func (s *Service) NewNonce() string {
 	s.nonceMutex.Lock()
 	defer s.nonceMutex.Unlock()
 
-	// Store nonce with 15-minute expiration
-	s.nonces[nonceStr] = time.Now().Add(15 * time.Minute)
+	// Store nonce with configured expiration
+	s.nonces[nonceStr] = time.Now().Add(DefaultNonceExpiration)
 
 	return nonceStr
 }

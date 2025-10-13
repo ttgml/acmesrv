@@ -159,7 +159,7 @@ func (h *HandlerGroup) HandleAuthz(w http.ResponseWriter, r *http.Request) {
 	// Prepare authorization response
 	authzResponse := map[string]interface{}{
 		"status":     authzStatus,
-		"expires":    time.Now().Add(24 * time.Hour).Format(time.RFC3339),
+		"expires":    time.Now().Add(DefaultAuthzExpiration).Format(time.RFC3339),
 		"identifier": identifier,
 		"challenges": challengesArray,
 		"wildcard": false,

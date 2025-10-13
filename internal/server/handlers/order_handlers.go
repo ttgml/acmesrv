@@ -12,6 +12,12 @@ import (
 	"acmesrv/internal/acme"
 )
 
+// 时间配置常量
+const (
+	DefaultOrderExpiration  = 7 * 24 * time.Hour  // 订单默认过期时间：7天
+	DefaultAuthzExpiration  = 24 * time.Hour      // 授权默认过期时间：24小时
+)
+
 // HandleNewOrder handles the ACME new order endpoint
 func (h *HandlerGroup) HandleNewOrder(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
@@ -110,7 +116,7 @@ func (h *HandlerGroup) HandleNewOrder(w http.ResponseWriter, r *http.Request) {
 	orderResponse := map[string]interface{}{
 		"id":             order.ID,
 		"status":         order.Status,
-		"expires":        time.Now().Add(7 * 24 * time.Hour).Format(time.RFC3339), // 使用当前时间+7天作为过期时间
+		"expires":        time.Now().Add(DefaultOrderExpiration).Format(time.RFC3339), // 使用配置的默认过期时间
 		"identifiers":    identifiers,
 		"authorizations": authorizationURLs,
 		"finalize":       fmt.Sprintf("%s/order/%s/finalize", baseURL, order.ID),
@@ -308,12 +314,11 @@ func (h *HandlerGroup) HandleFinalizeOrder(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// 由于我们使用mock数据，跳过账户所有权验证
-	_ = accountID // 避免未使用变量错误
-	// if order.AccountID != accountID {
-	// 	h.HandleError(w, http.StatusUnauthorized, "Unauthorized")
-	// 	return
-	// }
+	// 验证账户所有权
+	if order.AccountID != accountID {
+		h.HandleError(w, r, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
 
 	// Get payload with safe type checking
 	payloadVal, ok := jws["payload"]

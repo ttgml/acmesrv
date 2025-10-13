@@ -19,6 +19,14 @@ var (
 	certValidityDays int
 )
 
+// 配置常量
+const (
+	DefaultHost = "0.0.0.0"
+	DefaultPort = 8080
+	DefaultDBPath = "./acme.db"
+	DefaultCertValidityDays = 90
+)
+
 // rootCmd represents the base command when called without any subcommands
 var rootCmd = &cobra.Command{
 	Use:   "acmesrv",
@@ -55,13 +63,13 @@ func init() {
 	rootCmd.MarkPersistentFlagRequired("key")
 
 	// Optional flags
-	rootCmd.PersistentFlags().StringVar(&host, "host", "0.0.0.0", "Host to listen on")
-	rootCmd.PersistentFlags().IntVar(&port, "port", 8080, "Port to listen on")
+	rootCmd.PersistentFlags().StringVar(&host, "host", DefaultHost, "Host to listen on")
+	rootCmd.PersistentFlags().IntVar(&port, "port", DefaultPort, "Port to listen on")
 	rootCmd.PersistentFlags().BoolVar(&skipHTTP01, "skip-http01", false, "Skip HTTP-01 validation")
 	rootCmd.PersistentFlags().BoolVar(&skipDNS01, "skip-dns01", false, "Skip DNS-01 validation")
-	rootCmd.PersistentFlags().StringVar(&dbPath, "db-path", "./acme.db", "Path to SQLite3 database file")
+	rootCmd.PersistentFlags().StringVar(&dbPath, "db-path", DefaultDBPath, "Path to SQLite3 database file")
 	rootCmd.PersistentFlags().BoolVar(&debug, "debug", false, "Enable debug logging")
-	rootCmd.PersistentFlags().IntVar(&certValidityDays, "days", 90, "Certificate validity period in days")
+	rootCmd.PersistentFlags().IntVar(&certValidityDays, "days", DefaultCertValidityDays, "Certificate validity period in days")
 
 	// Cobra also supports local flags, which will only run
 	// when this action is called directly.

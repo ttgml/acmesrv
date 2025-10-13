@@ -7,6 +7,8 @@ RUN CGO_ENABLED=1 GOOS=linux go build -o acmesrv main.go
 
 
 FROM debian:bookworm
+# 配置常量
+ENV DEFAULT_PORT=8080
 RUN apt update && apt install -y ca-certificates openssl && \
     useradd acmesrv &&\
     rm -rf /var/lib/apt/lists/* 
@@ -17,8 +19,8 @@ RUN chmod +x /app/entrypoint.sh && \
     mkdir -p /app/data /app/certs && \
     chown -R acmesrv:acmesrv /app
 USER acmesrv
-EXPOSE 8080
+EXPOSE ${DEFAULT_PORT}
 VOLUME ["/app/data"]
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD wget --no-verbose --tries=1 --spider http://localhost:8080/directory || exit 1
+    CMD wget --no-verbose --tries=1 --spider http://localhost:${DEFAULT_PORT}/directory || exit 1
 ENTRYPOINT ["/app/entrypoint.sh"]

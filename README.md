@@ -23,6 +23,10 @@ docker run -d -p 8080:8080 -v acme-data:/app/data --name acmesrv acmesrv
 # 或者使用自定义CA证书
 docker run -d -p 8080:8080 -v /path/to/ca:/app/data --name acmesrv acmesrv server \
   --ca /app/data/ca.pem --key /app/data/ca.key
+
+# 使用自定义端口
+PORT=9000
+docker run -d -p ${PORT}:${PORT} -e DEFAULT_PORT=${PORT} -v acme-data:/app/data --name acmesrv acmesrv server --port ${PORT}
 ```
 
 ### 本地运行
@@ -56,6 +60,9 @@ openssl req -new -x509 -key ca.key -sha256 -out ca.pem -days 3650 -subj "/C=US/S
 - `--skip-dns01`: 跳过DNS-01验证
 - `--days`: 证书有效期天数（默认：90）
 - `--debug`: 启用调试模式
+
+### 环境变量
+- `ACME_SERVER_URL`: 测试用的服务器URL（默认：http://localhost:8080）
 
 ## 许可证
 

@@ -6,9 +6,13 @@ import base64
 import json
 import requests
 import sys
+import os
 from cryptography.hazmat.primitives import serialization, hashes
 from cryptography.hazmat.primitives.asymmetric import rsa, padding
 from cryptography.hazmat.backends import default_backend
+
+# 配置常量
+DEFAULT_BASE_URL = os.environ.get('ACME_SERVER_URL', 'http://localhost:8080')
 
 def generate_keypair():
     """生成RSA密钥对"""
@@ -64,7 +68,7 @@ def test_empty_payload():
     private_key, n_b64, e_b64 = generate_keypair()
     
     # 获取nonce
-    nonce_response = requests.get("http://localhost:8080/new-nonce")
+    nonce_response = requests.get(f"{DEFAULT_BASE_URL}/new-nonce")
     nonce = nonce_response.headers.get('Replay-Nonce')
     
     # 空payload
@@ -77,14 +81,14 @@ def test_empty_payload():
             "n": n_b64,
             "e": e_b64
         },
-        "url": "http://localhost:8080/new-account",
+        "url": f"{DEFAULT_BASE_URL}/new-account",
         "nonce": nonce
     }
     
     jws = create_jws(private_key, empty_payload, protected_header)
     
     response = requests.post(
-        "http://localhost:8080/new-account",
+        f"{DEFAULT_BASE_URL}/new-account",
         headers={'Content-Type': 'application/jose+json'},
         data=json.dumps(jws)
     )
@@ -107,7 +111,7 @@ def test_malformed_contact():
     private_key, n_b64, e_b64 = generate_keypair()
     
     # 获取nonce
-    nonce_response = requests.get("http://localhost:8080/new-nonce")
+    nonce_response = requests.get(f"{DEFAULT_BASE_URL}/new-nonce")
     nonce = nonce_response.headers.get('Replay-Nonce')
     
     # 格式错误的contact（不是数组）
@@ -123,14 +127,14 @@ def test_malformed_contact():
             "n": n_b64,
             "e": e_b64
         },
-        "url": "http://localhost:8080/new-account",
+        "url": f"{DEFAULT_BASE_URL}/new-account",
         "nonce": nonce
     }
     
     jws = create_jws(private_key, malformed_payload, protected_header)
     
     response = requests.post(
-        "http://localhost:8080/new-account",
+        f"{DEFAULT_BASE_URL}/new-account",
         headers={'Content-Type': 'application/jose+json'},
         data=json.dumps(jws)
     )
@@ -153,7 +157,7 @@ def test_missing_terms_agreed():
     private_key, n_b64, e_b64 = generate_keypair()
     
     # 获取nonce
-    nonce_response = requests.get("http://localhost:8080/new-nonce")
+    nonce_response = requests.get(f"{DEFAULT_BASE_URL}/new-nonce")
     nonce = nonce_response.headers.get('Replay-Nonce')
     
     # 缺少termsOfServiceAgreed
@@ -168,14 +172,14 @@ def test_missing_terms_agreed():
             "n": n_b64,
             "e": e_b64
         },
-        "url": "http://localhost:8080/new-account",
+        "url": f"{DEFAULT_BASE_URL}/new-account",
         "nonce": nonce
     }
     
     jws = create_jws(private_key, missing_terms_payload, protected_header)
     
     response = requests.post(
-        "http://localhost:8080/new-account",
+        f"{DEFAULT_BASE_URL}/new-account",
         headers={'Content-Type': 'application/jose+json'},
         data=json.dumps(jws)
     )
@@ -198,7 +202,7 @@ def test_duplicate_account():
     private_key, n_b64, e_b64 = generate_keypair()
     
     # 获取nonce
-    nonce_response = requests.get("http://localhost:8080/new-nonce")
+    nonce_response = requests.get(f"{DEFAULT_BASE_URL}/new-nonce")
     nonce = nonce_response.headers.get('Replay-Nonce')
     
     payload = {
@@ -213,7 +217,7 @@ def test_duplicate_account():
             "n": n_b64,
             "e": e_b64
         },
-        "url": "http://localhost:8080/new-account",
+        "url": f"{DEFAULT_BASE_URL}/new-account",
         "nonce": nonce
     }
     
@@ -221,7 +225,7 @@ def test_duplicate_account():
     
     # 第一次创建
     response1 = requests.post(
-        "http://localhost:8080/new-account",
+        f"{DEFAULT_BASE_URL}/new-account",
         headers={'Content-Type': 'application/jose+json'},
         data=json.dumps(jws)
     )
@@ -229,7 +233,7 @@ def test_duplicate_account():
     print(f"第一次创建 - HTTP状态码: {response1.status_code}")
     
     # 获取新的nonce用于第二次请求
-    nonce_response = requests.get("http://localhost:8080/new-nonce")
+    nonce_response = requests.get(f"{DEFAULT_BASE_URL}/new-nonce")
     nonce = nonce_response.headers.get('Replay-Nonce')
     protected_header["nonce"] = nonce
     
@@ -237,7 +241,7 @@ def test_duplicate_account():
     
     # 第二次创建（应该返回已存在账户的信息）
     response2 = requests.post(
-        "http://localhost:8080/new-account",
+        f"{DEFAULT_BASE_URL}/new-account",
         headers={'Content-Type': 'application/jose+json'},
         data=json.dumps(jws)
     )
@@ -260,7 +264,7 @@ def main():
         
         # 测试基本连接
         print("测试服务连接...")
-        dir_response = requests.get("http://localhost:8080/directory", timeout=5)
+        dir_response = requests.get(f"{DEFAULT_BASE_URL}/directory", timeout=5)
         if dir_response.status_code != 200:
             print("❌ 无法连接到ACME服务")
             return 1

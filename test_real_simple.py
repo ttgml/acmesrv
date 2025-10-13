@@ -7,9 +7,13 @@ import json
 import requests
 import sys
 import time
+import os
 from cryptography.hazmat.primitives import serialization, hashes
 from cryptography.hazmat.primitives.asymmetric import rsa, padding
 from cryptography.hazmat.backends import default_backend
+
+# 配置常量
+DEFAULT_BASE_URL = os.environ.get('ACME_SERVER_URL', 'http://localhost:8080')
 
 def generate_rsa_keypair():
     """生成RSA密钥对"""
@@ -81,7 +85,7 @@ def test_real_new_account():
         
         # 1. 获取nonce
         print("1. 获取nonce...")
-        nonce_response = requests.get("http://localhost:8080/new-nonce")
+        nonce_response = requests.get(f"{DEFAULT_BASE_URL}/new-nonce")
         if nonce_response.status_code != 204:
             print(f"❌ 获取nonce失败: {nonce_response.status_code}")
             return False
@@ -107,7 +111,7 @@ def test_real_new_account():
                 "n": n_b64,
                 "e": e_b64
             },
-            "url": "http://localhost:8080/new-account",
+            "url": f"{DEFAULT_BASE_URL}/new-account",
             "nonce": nonce
         }
         
@@ -122,7 +126,7 @@ def test_real_new_account():
         print(f"   JWS签名长度: {len(jws['signature'])}")
         
         account_response = requests.post(
-            "http://localhost:8080/new-account",
+            f"{DEFAULT_BASE_URL}/new-account",
             headers={'Content-Type': 'application/jose+json'},
             data=json.dumps(jws)
         )
@@ -185,7 +189,7 @@ def main():
         
         # 测试基本连接
         print("测试服务连接...")
-        dir_response = requests.get("http://localhost:8080/directory", timeout=5)
+        dir_response = requests.get(f"{DEFAULT_BASE_URL}/directory", timeout=5)
         if dir_response.status_code != 200:
             print("❌ 无法连接到ACME服务")
             return 1

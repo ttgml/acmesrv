@@ -9,7 +9,10 @@ import base64
 import hashlib
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa, padding
-import time
+import os
+
+# 配置常量 - 从环境变量获取服务器URL，默认值为 http://localhost:8080
+DEFAULT_BASE_URL = os.environ.get('ACME_SERVER_URL', 'http://localhost:8080')
 
 def generate_keypair():
     """生成RSA密钥对用于测试"""
@@ -72,7 +75,7 @@ def test_new_order_empty_time_fields():
     
     # 创建账户
     print("1. 创建账户...")
-    nonce_response = requests.get("http://localhost:8080/new-nonce")
+    nonce_response = requests.get(f"{DEFAULT_BASE_URL}/new-nonce")
     nonce = nonce_response.headers.get('Replay-Nonce')
     
     account_payload = {
@@ -87,14 +90,14 @@ def test_new_order_empty_time_fields():
             "n": n_b64,
             "e": e_b64
         },
-        "url": "http://localhost:8080/new-account",
+        "url": f"{DEFAULT_BASE_URL}/new-account",
         "nonce": nonce
     }
     
     jws = create_jws(private_key, account_payload, protected_header)
     
     response = requests.post(
-        "http://localhost:8080/new-account",
+        f"{DEFAULT_BASE_URL}/new-account",
         headers={'Content-Type': 'application/jose+json'},
         data=json.dumps(jws)
     )
@@ -107,7 +110,7 @@ def test_new_order_empty_time_fields():
     
     # 创建订单（不包含时间字段）
     print("\n2. 创建订单（不包含时间字段）...")
-    nonce_response = requests.get("http://localhost:8080/new-nonce")
+    nonce_response = requests.get(f"{DEFAULT_BASE_URL}/new-nonce")
     nonce = nonce_response.headers.get('Replay-Nonce')
     
     order_payload = {
@@ -119,13 +122,13 @@ def test_new_order_empty_time_fields():
         ]
     }
     
-    protected_header["url"] = "http://localhost:8080/new-order"
+    protected_header["url"] = f"{DEFAULT_BASE_URL}/new-order"
     protected_header["nonce"] = nonce
     
     jws = create_jws(private_key, order_payload, protected_header)
     
     response = requests.post(
-        "http://localhost:8080/new-order",
+        f"{DEFAULT_BASE_URL}/new-order",
         headers={'Content-Type': 'application/jose+json'},
         data=json.dumps(jws)
     )
