@@ -229,7 +229,9 @@ func (h *HandlerGroup) HandleNewAccount(w http.ResponseWriter, r *http.Request) 
 	// Log JWS payload in a pretty format
 	if payload, ok := jws["payload"]; ok {
 		payloadJSON, _ := json.MarshalIndent(payload, "", "  ")
-		log.Printf("[DEBUG] JWS payload: %s", string(payloadJSON))
+		if h.Debug {
+			log.Printf("[DEBUG] JWS payload: %s", string(payloadJSON))
+		}
 	}
 	// Log protected header if available
 	if protected, ok := jws["protected"]; ok {
@@ -385,7 +387,9 @@ func (h *HandlerGroup) HandleNewAccount(w http.ResponseWriter, r *http.Request) 
 	}
 	contact := []string{}
 	if contactVal, ok := payload["contact"]; ok && contactVal != nil {
-		log.Printf("[INFO] Raw contact value: %v, type: %T", contactVal, contactVal)
+		if h.Debug {
+			log.Printf("[INFO] Raw contact value: %v, type: %T", contactVal, contactVal)
+		}
 		contactList, ok := contactVal.([]interface{})
 		if ok {
 			for _, c := range contactList {
@@ -552,7 +556,11 @@ func (h *HandlerGroup) HandleNewAccount(w http.ResponseWriter, r *http.Request) 
 		}
 
 		// Return account details with properly formatted key
-		log.Printf("[INFO] New account created successfully: %s", account.ID)
+
+		if h.Debug {
+			log.Printf("[DEBUG] New account created successfully: %s", account.ID)
+		}
+
 		h.RespondWithJSON(w, r, http.StatusCreated, accountMap)
 		return
 	} else {
