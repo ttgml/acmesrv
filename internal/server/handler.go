@@ -60,6 +60,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Replay-Nonce, Authorization")
+	// Set Access-Control-Expose-Headers header
+	w.Header().Set("Access-Control-Expose-Headers", "Link, Replay-Nonce, Location")
 
 	// Handle OPTIONS requests
 	if r.Method == "OPTIONS" {
