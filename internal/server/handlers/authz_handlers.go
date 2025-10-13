@@ -54,15 +54,22 @@ func (h *HandlerGroup) HandleAuthz(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Extract order ID from authzID
-	// Assuming authzID format is orderID-randomString
-	// Find the last dash to split orderID from the random suffix
+	// Extract order ID and authorization index from authzID
+	// Assuming authzID format is orderID-index
 	lastDashIndex := strings.LastIndex(authzID, "-")
 	if lastDashIndex == -1 {
 		h.HandleError(w, r, http.StatusBadRequest, "Invalid authorization ID format")
 		return
 	}
 	orderID := authzID[:lastDashIndex]
+	authzIndexStr := authzID[lastDashIndex+1:]
+	
+	// Parse authorization index
+	var authzIndex int
+	if _, err := fmt.Sscanf(authzIndexStr, "%d", &authzIndex); err != nil {
+		h.HandleError(w, r, http.StatusBadRequest, "Invalid authorization index format")
+		return
+	}
 
 	// Generate new nonce
 	nonce := h.Service.NewNonce()
@@ -88,10 +95,13 @@ func (h *HandlerGroup) HandleAuthz(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Find the identifier for this authorization
+	// Find the identifier for this authorization based on the index
 	var identifier acme.Identifier
-	if len(order.Identifiers) > 0 {
-		identifier = order.Identifiers[0]
+	if authzIndex >= 0 && authzIndex < len(order.Identifiers) {
+		identifier = order.Identifiers[authzIndex]
+	} else {
+		h.HandleError(w, r, http.StatusBadRequest, "Authorization index out of range")
+		return
 	}
 
 	// Get all challenges for this order

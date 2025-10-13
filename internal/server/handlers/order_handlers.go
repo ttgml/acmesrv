@@ -100,8 +100,11 @@ func (h *HandlerGroup) HandleNewOrder(w http.ResponseWriter, r *http.Request) {
 	baseURL := h.GetBaseURL(r)
 	w.Header().Set("Location", fmt.Sprintf("%s/order/%s", baseURL, order.ID))
 
-	// 因为我们使用了mock order，直接设置authorization URLs
-	authorizationURLs := []string{fmt.Sprintf("%s/authz/%s-12345", baseURL, order.ID)}
+	// Build authorization URLs - 为每个标识符创建一个授权URL
+	authorizationURLs := make([]string, 0)
+	for i := range identifiers {
+		authorizationURLs = append(authorizationURLs, fmt.Sprintf("%s/authz/%s-%d", baseURL, order.ID, i))
+	}
 
 	// Prepare order response
 	orderResponse := map[string]interface{}{
