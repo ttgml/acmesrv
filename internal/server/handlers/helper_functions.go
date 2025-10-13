@@ -199,7 +199,7 @@ func (h *HandlerGroup) RespondWithJSON(w http.ResponseWriter, r *http.Request, s
 func (h *HandlerGroup) HandleError(w http.ResponseWriter, r *http.Request, statusCode int, message string) {
 	// Set common ACME headers including Link to directory
 	h.SetCommonHeaders(w, r)
-	
+
 	// Debug logging for errors
 	if h.Debug {
 		log.Printf("[ERROR] %d: %s", statusCode, message)
@@ -234,39 +234,6 @@ func (h *HandlerGroup) HandleError(w http.ResponseWriter, r *http.Request, statu
 	// Encode error response to JSON
 	encoder := json.NewEncoder(w)
 	encoder.SetIndent("", "  ") // Pretty print for debugging
-	if err := encoder.Encode(errorResponse); err != nil {
-		// If encoding fails, send a plain text error message
-		w.Header().Set("Content-Type", "text/plain")
-		w.WriteHeader(http.StatusInternalServerError)
-		w.Write([]byte(fmt.Sprintf("Error encoding error response: %v", err)))
-	}
-}
-
-// handleError is a standalone function for error handling
-func handleError(w http.ResponseWriter, statusCode int, message string) {
-	// Set Content-Type header
-	w.Header().Set("Content-Type", "application/problem+json")
-	// Set status code
-	w.WriteHeader(statusCode)
-
-	// Create error response
-	errorResponse := map[string]interface{}{
-		"type":   "urn:ietf:params:acme:error:badRequest",
-		"detail": message,
-	}
-
-	// Adjust error type based on status code
-	switch statusCode {
-	case http.StatusNotFound:
-		errorResponse["type"] = "urn:ietf:params:acme:error:malformed"
-	case http.StatusUnauthorized:
-		errorResponse["type"] = "urn:ietf:params:acme:error:unauthorized"
-	case http.StatusConflict:
-		errorResponse["type"] = "urn:ietf:params:acme:error:malformed"
-	}
-
-	// Encode error response to JSON
-	encoder := json.NewEncoder(w)
 	if err := encoder.Encode(errorResponse); err != nil {
 		// If encoding fails, send a plain text error message
 		w.Header().Set("Content-Type", "text/plain")
@@ -544,8 +511,10 @@ func (h *HandlerGroup) HandleNewNonce(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Replay-Nonce", nonce)
 	// Set Content-Type header
 	w.Header().Set("Content-Type", "application/octet-stream")
-	// Return 200 OK with empty body
-	w.WriteHeader(http.StatusOK)
+	// Set common headers
+	h.SetCommonHeaders(w, r)
+	// Return 204 No Content with empty body
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // GetOrderByID 获取指定ID的订单

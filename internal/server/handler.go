@@ -78,9 +78,6 @@ func (h *Handler) handleDirectory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Set common ACME headers including Link to directory
-	h.handlers.SetCommonHeaders(w, r)
-
 	// Get base URL
 	baseURL := h.handlers.GetBaseURL(r)
 
