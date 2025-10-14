@@ -69,7 +69,7 @@ func (h *HandlerGroup) HandleChallenge(w http.ResponseWriter, r *http.Request) {
 		"token":  challenge.Token,
 		"url":    fmt.Sprintf("%s/challenge/%s", baseURL, challengeID),
 	}
-	
+
 	// Add validation timestamp if available
 	if challenge.ValidatedAt != "" {
 		challengeResponse["validated"] = challenge.ValidatedAt
