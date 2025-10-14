@@ -292,8 +292,6 @@ func (s *Service) validateHTTP01Challenge(challenge *Challenge) error {
 	// Construct the validation URL
 	validationURL := fmt.Sprintf("http://%s/.well-known/acme-challenge/%s", domain, challenge.Token)
 
-	log.Printf("Fetching validation URL: %s", validationURL)
-
 	// Make HTTP request to the validation URL
 	resp, err := http.Get(validationURL)
 	if err != nil {
@@ -310,20 +308,7 @@ func (s *Service) validateHTTP01Challenge(challenge *Challenge) error {
 	// Check if the response matches the expected key authorization
 	expectedResponse := keyAuth
 	actualResponse := string(body)
-
-	// Debug: 详细分析响应内容
-	log.Printf("Expected response: %s (length: %d)", expectedResponse, len(expectedResponse))
-	log.Printf("Actual response: %s (length: %d)", actualResponse, len(actualResponse))
-
-	// Debug: 检查空白字符
-	log.Printf("Expected response bytes: %v", []byte(expectedResponse))
-	log.Printf("Actual response bytes: %v", []byte(actualResponse))
-
-	// 清理响应内容（移除前后空白字符）
 	trimmedResponse := strings.TrimSpace(actualResponse)
-	if trimmedResponse != actualResponse {
-		log.Printf("Response contained whitespace, trimmed: %s (length: %d)", trimmedResponse, len(trimmedResponse))
-	}
 
 	// 比较时考虑清理后的响应
 	if trimmedResponse != expectedResponse {
