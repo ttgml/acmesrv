@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -310,11 +311,24 @@ func (s *Service) validateHTTP01Challenge(challenge *Challenge) error {
 	expectedResponse := keyAuth
 	actualResponse := string(body)
 
-	log.Printf("Expected response: %s", expectedResponse)
-	log.Printf("Actual response: %s", actualResponse)
+	// Debug: 详细分析响应内容
+	log.Printf("Expected response: %s (length: %d)", expectedResponse, len(expectedResponse))
+	log.Printf("Actual response: %s (length: %d)", actualResponse, len(actualResponse))
+	
+	// Debug: 检查空白字符
+	log.Printf("Expected response bytes: %v", []byte(expectedResponse))
+	log.Printf("Actual response bytes: %v", []byte(actualResponse))
+	
+	// 清理响应内容（移除前后空白字符）
+	trimmedResponse := strings.TrimSpace(actualResponse)
+	if trimmedResponse != actualResponse {
+		log.Printf("Response contained whitespace, trimmed: %s (length: %d)", trimmedResponse, len(trimmedResponse))
+	}
 
-	if actualResponse != expectedResponse {
-		return fmt.Errorf("key authorization mismatch: expected %s, got %s", expectedResponse, actualResponse)
+	// 比较时考虑清理后的响应
+	if trimmedResponse != expectedResponse {
+		return fmt.Errorf("key authorization mismatch: expected %s (length: %d), got %s (length: %d), trimmed: %s (length: %d)", 
+			expectedResponse, len(expectedResponse), actualResponse, len(actualResponse), trimmedResponse, len(trimmedResponse))
 	}
 
 	log.Printf("HTTP-01 validation completed successfully for challenge %s", challenge.ID)

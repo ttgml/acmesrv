@@ -12,7 +12,7 @@ lego-test
 acmesh-*
 CERTBOT*
 .venv
-
+*.pem
 # Docker相关
 .env
 data/
