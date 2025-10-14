@@ -314,11 +314,11 @@ func (s *Service) validateHTTP01Challenge(challenge *Challenge) error {
 	// Debug: 详细分析响应内容
 	log.Printf("Expected response: %s (length: %d)", expectedResponse, len(expectedResponse))
 	log.Printf("Actual response: %s (length: %d)", actualResponse, len(actualResponse))
-	
+
 	// Debug: 检查空白字符
 	log.Printf("Expected response bytes: %v", []byte(expectedResponse))
 	log.Printf("Actual response bytes: %v", []byte(actualResponse))
-	
+
 	// 清理响应内容（移除前后空白字符）
 	trimmedResponse := strings.TrimSpace(actualResponse)
 	if trimmedResponse != actualResponse {
@@ -327,7 +327,7 @@ func (s *Service) validateHTTP01Challenge(challenge *Challenge) error {
 
 	// 比较时考虑清理后的响应
 	if trimmedResponse != expectedResponse {
-		return fmt.Errorf("key authorization mismatch: expected %s (length: %d), got %s (length: %d), trimmed: %s (length: %d)", 
+		return fmt.Errorf("key authorization mismatch: expected %s (length: %d), got %s (length: %d), trimmed: %s (length: %d)",
 			expectedResponse, len(expectedResponse), actualResponse, len(actualResponse), trimmedResponse, len(trimmedResponse))
 	}
 
