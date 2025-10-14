@@ -72,49 +72,138 @@ func (s *Service) GetChallengeByToken(token string) (*Challenge, error) {
 	return s.db.GetChallengeByToken(token)
 }
 
-// ValidateChallenge validates a challenge
+// ValidateChallenge validates a challenge asynchronously with retry logic
 func (s *Service) ValidateChallenge(challengeID string) (*Challenge, error) {
-	// Check challenge exists in database
+	// Get challenge from database
 	challenge, err := s.db.GetChallengeByID(challengeID)
 	if err != nil || challenge == nil {
 		return nil, errors.New("challenge not found")
 	}
 
-	// Check if challenge is already validated
-	if challenge.Status == "valid" {
-		return challenge, nil
+	// Check if challenge is in pending status
+	if challenge.Status != "pending" {
+		return nil, fmt.Errorf("challenge is not in pending status, current status: %s", challenge.Status)
 	}
 
-	// Validate the challenge based on its type
-	if err := s.performChallengeValidation(challenge); err != nil {
-		// Update challenge status to invalid
+	// Update challenge status to processing
+	challenge.Status = "processing"
+	if err := s.db.SaveChallenge(challenge); err != nil {
+		return nil, fmt.Errorf("failed to update challenge status: %v", err)
+	}
+
+	// Start asynchronous validation
+	go s.performAsyncChallengeValidation(challengeID)
+
+	// Return immediately with processing status
+	return challenge, nil
+}
+
+// performChallengeValidation performs the actual challenge validation based on type
+func (s *Service) performChallengeValidation(challenge *Challenge) error {
+	switch challenge.Type {
+	case "http-01":
+		return s.validateHTTP01Challenge(challenge)
+	case "dns-01":
+		return s.validateDNS01Challenge(challenge)
+	default:
+		return fmt.Errorf("unsupported challenge type: %s", challenge.Type)
+	}
+}
+
+// performChallengeValidationWithRetry performs challenge validation with retry logic
+func (s *Service) performChallengeValidationWithRetry(challenge *Challenge) error {
+	const maxRetries = 5
+	const initialDelay = 2 * time.Second
+	const maxDelay = 60 * time.Second
+	const totalTimeout = 5 * time.Minute
+
+	startTime := time.Now()
+	retryCount := 0
+
+	for {
+		// Check if we've exceeded total timeout
+		if time.Since(startTime) > totalTimeout {
+			return fmt.Errorf("challenge validation timed out after %v", totalTimeout)
+		}
+
+		// Perform validation
+		err := s.performChallengeValidation(challenge)
+		if err == nil {
+			log.Printf("Challenge %s validation succeeded on attempt %d/%d", challenge.ID, retryCount+1, maxRetries)
+			return nil
+		}
+
+		retryCount++
+		log.Printf("Challenge %s validation attempt %d/%d failed: %v", challenge.ID, retryCount, maxRetries, err)
+
+		// If we've reached max retries, return the error
+		if retryCount >= maxRetries {
+			return fmt.Errorf("challenge validation failed after %d attempts: %v", maxRetries, err)
+		}
+
+		// Calculate exponential backoff delay
+		delay := initialDelay * time.Duration(1<<uint(retryCount-1))
+		if delay > maxDelay {
+			delay = maxDelay
+		}
+
+		log.Printf("Waiting %v before retrying challenge %s", delay, challenge.ID)
+		time.Sleep(delay)
+	}
+}
+
+// performAsyncChallengeValidation performs asynchronous challenge validation with retry logic
+func (s *Service) performAsyncChallengeValidation(challengeID string) {
+	// Get challenge from database
+	challenge, err := s.db.GetChallengeByID(challengeID)
+	if err != nil || challenge == nil {
+		log.Printf("[ERROR] Challenge %s not found for async validation", challengeID)
+		return
+	}
+
+	log.Printf("Starting asynchronous validation for challenge %s", challengeID)
+
+	// Perform validation with retry logic
+	if err := s.performChallengeValidationWithRetry(challenge); err != nil {
+		// Update challenge status to invalid after all retries failed
 		challenge.Status = "invalid"
 		challenge.ValidatedAt = time.Now().Format(time.RFC3339)
 		if saveErr := s.db.SaveChallenge(challenge); saveErr != nil {
-			return nil, fmt.Errorf("failed to update challenge: %v", saveErr)
+			log.Printf("[ERROR] Failed to update challenge %s to invalid: %v", challengeID, saveErr)
+			return
 		}
-		return nil, fmt.Errorf("challenge validation failed: %v", err)
+		log.Printf("[ERROR] Challenge %s validation failed after retries: %v", challengeID, err)
+		return
 	}
 
 	// Update challenge status to valid
 	challenge.Status = "valid"
 	challenge.ValidatedAt = time.Now().Format(time.RFC3339)
-
-	// Update challenge in database
 	if err := s.db.SaveChallenge(challenge); err != nil {
-		return nil, fmt.Errorf("failed to update challenge in database: %v", err)
+		log.Printf("[ERROR] Failed to update challenge %s to valid: %v", challengeID, err)
+		return
 	}
 
+	log.Printf("Challenge %s validation completed successfully", challengeID)
+
+	// Find the order associated with this challenge and check if all challenges are valid
+	if err := s.checkAndUpdateOrderStatus(challenge.OrderID); err != nil {
+		log.Printf("[ERROR] Failed to update order status for challenge %s: %v", challengeID, err)
+	}
+}
+
+// checkAndUpdateOrderStatus checks if all challenges for an order are valid and updates order status
+func (s *Service) checkAndUpdateOrderStatus(orderID string) error {
 	// Find the order associated with this challenge
-	order, err := s.db.GetOrderByID(challenge.OrderID)
+	order, err := s.db.GetOrderByID(orderID)
 	if err != nil || order == nil {
-		return nil, errors.New("order not found")
+		return errors.New("order not found")
 	}
 
 	// Check if all challenges for this order are valid
-	allChallenges, err := s.db.GetChallengesByOrderID(challenge.OrderID)
+	allChallenges, err := s.db.GetChallengesByOrderID(orderID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get challenges: %v", err)
+		return fmt.Errorf("failed to get challenges: %v", err)
 	}
 
 	// Group challenges by identifier index
@@ -146,7 +235,7 @@ func (s *Service) ValidateChallenge(challengeID string) (*Challenge, error) {
 	if allIdentifiersValid && order.Status != "ready" {
 		log.Printf("All identifiers have at least one valid challenge, updating order %s to ready", order.ID)
 		if err := s.UpdateOrderStatus(order.ID, "ready"); err != nil {
-			return nil, fmt.Errorf("failed to update order status: %v", err)
+			return fmt.Errorf("failed to update order status: %v", err)
 		}
 	} else if !allIdentifiersValid {
 		log.Printf("Not all identifiers have valid challenges yet, order %s remains pending", order.ID)
@@ -154,19 +243,7 @@ func (s *Service) ValidateChallenge(challengeID string) (*Challenge, error) {
 		log.Printf("Order %s is already ready", order.ID)
 	}
 
-	return challenge, nil
-}
-
-// performChallengeValidation performs the actual challenge validation based on type
-func (s *Service) performChallengeValidation(challenge *Challenge) error {
-	switch challenge.Type {
-	case "http-01":
-		return s.validateHTTP01Challenge(challenge)
-	case "dns-01":
-		return s.validateDNS01Challenge(challenge)
-	default:
-		return fmt.Errorf("unsupported challenge type: %s", challenge.Type)
-	}
+	return nil
 }
 
 // validateHTTP01Challenge validates an HTTP-01 challenge
@@ -176,7 +253,7 @@ func (s *Service) validateHTTP01Challenge(challenge *Challenge) error {
 		return nil // Skip validation if configured
 	}
 
-	log.Printf("Performing HTTP-01 validation for challenge %s", challenge.ID)
+	log.Printf("Performing HTTP-01 validation attempt for challenge %s", challenge.ID)
 
 	// Get the order associated with this challenge
 	order, err := s.db.GetOrderByID(challenge.OrderID)
@@ -251,7 +328,7 @@ func (s *Service) validateDNS01Challenge(challenge *Challenge) error {
 		return nil // Skip validation if configured
 	}
 
-	log.Printf("Performing DNS-01 validation for challenge %s", challenge.ID)
+	log.Printf("Performing DNS-01 validation attempt for challenge %s", challenge.ID)
 
 	// Get the order associated with this challenge
 	order, err := s.db.GetOrderByID(challenge.OrderID)
