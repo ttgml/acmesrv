@@ -13,6 +13,9 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.asymmetric import rsa
 import sys
+import os
+
+DEFAULT_BASE_URL = os.environ.get('ACME_SERVER_URL', 'http://localhost:8080')
 
 def load_private_key_from_pem(pem_file_path):
     """从PEM文件加载私钥"""
@@ -69,7 +72,7 @@ def calculate_jwk_thumbprint(n_b64, e_b64):
 
 def get_account_info_from_thumbprint(thumbprint):
     """通过thumbprint获取账户信息"""
-    account_url = f"http://localhost:8080/account/{thumbprint}"
+    account_url = f"{DEFAULT_BASE_URL}/account/{thumbprint}"
     try:
         response = requests.get(account_url)
         if response.status_code == 200:

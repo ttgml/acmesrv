@@ -9,10 +9,11 @@ import requests
 import base64
 import hashlib
 import time
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import padding
 import os
 import sys
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding
+from acme_test_utils import get_nonce
 
 # 配置常量
 DEFAULT_BASE_URL = os.environ.get('ACME_SERVER_URL', 'http://localhost:8080')
@@ -135,8 +136,7 @@ def test_manual_http01_interactive():
     try:
         # 获取nonce
         print("1. 获取nonce...")
-        nonce_response = requests.get(f"{DEFAULT_BASE_URL}/new-nonce")
-        nonce = nonce_response.headers.get('Replay-Nonce')
+        nonce = get_nonce()
         
         if not nonce:
             print("❌ 无法获取nonce")
@@ -179,8 +179,7 @@ def test_manual_http01_interactive():
         
         # 创建订单
         print("\n3. 创建订单...")
-        nonce_response = requests.get(f"{DEFAULT_BASE_URL}/new-nonce")
-        nonce = nonce_response.headers.get('Replay-Nonce')
+        nonce = get_nonce()
         
         order_payload = {
             "identifiers": [
@@ -248,8 +247,7 @@ def test_manual_http01_interactive():
                         print(f"\n5. 验证挑战...")
                         
                         # 获取新的nonce用于挑战验证
-                        nonce_response = requests.get(f"{DEFAULT_BASE_URL}/new-nonce")
-                        nonce = nonce_response.headers.get('Replay-Nonce')
+                        nonce = get_nonce()
                         
                         protected_header["url"] = challenge_url
                         protected_header["nonce"] = nonce

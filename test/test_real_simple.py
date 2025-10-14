@@ -2,74 +2,16 @@
 """
 使用有效密钥的ACME new-account真实测试（简化版）
 """
-import base64
+
 import json
 import requests
 import sys
 import time
 import os
-from cryptography.hazmat.primitives import serialization, hashes
-from cryptography.hazmat.primitives.asymmetric import rsa, padding
-from cryptography.hazmat.backends import default_backend
-
-# 配置常量
-DEFAULT_BASE_URL = os.environ.get('ACME_SERVER_URL', 'http://localhost:8080')
-
-def generate_rsa_keypair():
-    """生成RSA密钥对"""
-    print("生成RSA密钥对...")
-    
-    # 生成私钥
-    private_key = rsa.generate_private_key(
-        public_exponent=65537,
-        key_size=2048,
-        backend=default_backend()
-    )
-    
-    # 获取公钥
-    public_key = private_key.public_key()
-    
-    # 获取JWK格式的公钥参数
-    public_numbers = public_key.public_numbers()
-    n = public_numbers.n
-    e = public_numbers.e
-    
-    # Base64URL编码
-    n_bytes = n.to_bytes((n.bit_length() + 7) // 8, byteorder='big')
-    e_bytes = e.to_bytes((e.bit_length() + 7) // 8, byteorder='big')
-    
-    n_b64 = base64.urlsafe_b64encode(n_bytes).decode().rstrip('=')
-    e_b64 = base64.urlsafe_b64encode(e_bytes).decode().rstrip('=')
-    
-    return private_key, public_key, n_b64, e_b64
-
-def create_jws(private_key, payload, protected_header):
-    """创建有效的JWS签名"""
-    # 编码保护头
-    protected_json = json.dumps(protected_header, separators=(',', ':'))
-    protected_b64 = base64.urlsafe_b64encode(protected_json.encode()).decode().rstrip('=')
-    
-    # 编码payload
-    payload_json = json.dumps(payload, separators=(',', ':'))
-    payload_b64 = base64.urlsafe_b64encode(payload_json.encode()).decode().rstrip('=')
-    
-    # 创建签名输入
-    signing_input = f"{protected_b64}.{payload_b64}"
-    
-    # 使用RSA签名
-    signature = private_key.sign(
-        signing_input.encode('utf-8'),
-        padding.PKCS1v15(),
-        hashes.SHA256()
-    )
-    
-    signature_b64 = base64.urlsafe_b64encode(signature).decode().rstrip('=')
-    
-    return {
-        "protected": protected_b64,
-        "payload": payload_b64,
-        "signature": signature_b64
-    }
+from acme_test_utils import (
+    generate_keypair, create_jws, get_nonce, check_service_health,
+    DEFAULT_BASE_URL
+)
 
 def test_real_new_account():
     """测试真实的新账户创建"""
@@ -78,22 +20,14 @@ def test_real_new_account():
     
     try:
         # 生成密钥对
-        private_key, public_key, n_b64, e_b64 = generate_rsa_keypair()
+        private_key, public_key, n_b64, e_b64 = generate_keypair()
         print(f"✅ 密钥对生成完成")
         print(f"   n (前20字符): {n_b64[:20]}...")
         print(f"   e: {e_b64}")
         
         # 1. 获取nonce
         print("1. 获取nonce...")
-        nonce_response = requests.get(f"{DEFAULT_BASE_URL}/new-nonce")
-        if nonce_response.status_code != 204:
-            print(f"❌ 获取nonce失败: {nonce_response.status_code}")
-            return False
-            
-        nonce = nonce_response.headers.get('Replay-Nonce')
-        if nonce is None:
-            print("❌ 响应头中没有Replay-Nonce")
-            return False
+        nonce = get_nonce()
         print(f"✅ 获取到nonce: {nonce[:20]}...")
         
         # 2. 创建新账户请求
@@ -189,9 +123,9 @@ def main():
         
         # 测试基本连接
         print("测试服务连接...")
-        dir_response = requests.get(f"{DEFAULT_BASE_URL}/directory", timeout=5)
-        if dir_response.status_code != 200:
-            print("❌ 无法连接到ACME服务")
+        is_healthy, message = check_service_health()
+        if not is_healthy:
+            print(f"❌ 无法连接到ACME服务: {message}")
             return 1
             
         print("✅ 服务连接正常")
@@ -199,21 +133,24 @@ def main():
         # 运行真实测试
         success = test_real_new_account()
         
-        print("\n" + "=" * 50)
-        print("测试结果:")
+        print("\n" + "=" * 60)
+        print("📊 测试结果")
+        print("=" * 60)
+        
         if success:
-            print("✅ 新账户测试通过！")
-            print("✅ 服务端能正确处理有效的JWS请求")
-            print("✅ 响应格式正确，不再是空响应体")
-            return 0
+            print("✅ 真实ACME客户端测试通过")
+            print("服务端正确响应了有效的JWS签名请求")
         else:
-            print("❌ 新账户测试失败")
-            print("❌ 需要检查服务端JWS验证逻辑")
-            return 1
-            
+            print("❌ 真实ACME客户端测试失败")
+            print("需要检查服务端对JWS签名的处理逻辑")
+        
+        return 0 if success else 1
+        
     except Exception as e:
-        print(f"❌ 测试出错: {e}")
+        print(f"❌ 测试执行失败: {e}")
+        import traceback
+        traceback.print_exc()
         return 1
 
 if __name__ == "__main__":
-    sys.exit(main())
+    exit(main())

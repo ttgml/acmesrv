@@ -5,66 +5,11 @@
 
 import json
 import requests
-import base64
-import hashlib
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import rsa, padding
 import os
-
-# 配置常量 - 从环境变量获取服务器URL，默认值为 http://localhost:8080
-DEFAULT_BASE_URL = os.environ.get('ACME_SERVER_URL', 'http://localhost:8080')
-
-def generate_keypair():
-    """生成RSA密钥对用于测试"""
-    private_key = rsa.generate_private_key(
-        public_exponent=65537,
-        key_size=2048,
-    )
-    
-    # 获取公钥参数
-    public_key = private_key.public_key()
-    public_numbers = public_key.public_numbers()
-    
-    # 转换为Base64URL编码
-    n = public_numbers.n
-    e = public_numbers.e
-    
-    # 转换为字节并Base64URL编码
-    n_bytes = n.to_bytes((n.bit_length() + 7) // 8, byteorder='big')
-    e_bytes = e.to_bytes((e.bit_length() + 7) // 8, byteorder='big')
-    
-    n_b64 = base64.urlsafe_b64encode(n_bytes).decode('ascii').rstrip('=')
-    e_b64 = base64.urlsafe_b64encode(e_bytes).decode('ascii').rstrip('=')
-    
-    return private_key, n_b64, e_b64
-
-def create_jws(private_key, payload, protected_header):
-    """创建JWS签名"""
-    # 编码payload
-    payload_json = json.dumps(payload, separators=(',', ':')).encode('utf-8')
-    payload_b64 = base64.urlsafe_b64encode(payload_json).decode('ascii').rstrip('=')
-    
-    # 编码protected header
-    protected_json = json.dumps(protected_header, separators=(',', ':')).encode('utf-8')
-    protected_b64 = base64.urlsafe_b64encode(protected_json).decode('ascii').rstrip('=')
-    
-    # 创建签名数据
-    signature_input = f"{protected_b64}.{payload_b64}"
-    
-    # 签名
-    signature = private_key.sign(
-        signature_input.encode('utf-8'),
-        padding.PKCS1v15(),
-        hashes.SHA256()
-    )
-    
-    signature_b64 = base64.urlsafe_b64encode(signature).decode('ascii').rstrip('=')
-    
-    return {
-        "protected": protected_b64,
-        "payload": payload_b64,
-        "signature": signature_b64
-    }
+from acme_test_utils import (
+    generate_keypair, create_jws, get_nonce, create_account,
+    DEFAULT_BASE_URL
+)
 
 def test_new_order_empty_time_fields():
     """测试new-order端点，验证空时间字段处理"""
@@ -75,43 +20,12 @@ def test_new_order_empty_time_fields():
     
     # 创建账户
     print("1. 创建账户...")
-    nonce_response = requests.get(f"{DEFAULT_BASE_URL}/new-nonce")
-    nonce = nonce_response.headers.get('Replay-Nonce')
-    
-    account_payload = {
-        "contact": ["mailto:test@example.com"],
-        "termsOfServiceAgreed": True
-    }
-    
-    protected_header = {
-        "alg": "RS256",
-        "jwk": {
-            "kty": "RSA",
-            "n": n_b64,
-            "e": e_b64
-        },
-        "url": f"{DEFAULT_BASE_URL}/new-account",
-        "nonce": nonce
-    }
-    
-    jws = create_jws(private_key, account_payload, protected_header)
-    
-    response = requests.post(
-        f"{DEFAULT_BASE_URL}/new-account",
-        headers={'Content-Type': 'application/jose+json'},
-        data=json.dumps(jws)
-    )
-    
-    if response.status_code != 201:
-        print(f"❌ 账户创建失败: {response.status_code}")
-        return False
-    
+    account_data, account_url = create_account(private_key, n_b64, e_b64)
     print(f"✅ 账户创建成功")
     
     # 创建订单（不包含时间字段）
     print("\n2. 创建订单（不包含时间字段）...")
-    nonce_response = requests.get(f"{DEFAULT_BASE_URL}/new-nonce")
-    nonce = nonce_response.headers.get('Replay-Nonce')
+    nonce = get_nonce()
     
     order_payload = {
         "identifiers": [
@@ -122,8 +36,12 @@ def test_new_order_empty_time_fields():
         ]
     }
     
-    protected_header["url"] = f"{DEFAULT_BASE_URL}/new-order"
-    protected_header["nonce"] = nonce
+    protected_header = {
+        "alg": "RS256",
+        "kid": account_url,
+        "url": f"{DEFAULT_BASE_URL}/new-order",
+        "nonce": nonce
+    }
     
     jws = create_jws(private_key, order_payload, protected_header)
     

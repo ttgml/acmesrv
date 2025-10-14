@@ -7,66 +7,13 @@ import requests
 import json
 import base64
 import hashlib
-from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives import serialization
 import time
 import os
+from acme_test_utils import generate_keypair, create_jws, get_nonce, create_account, create_order
 
 DEFAULT_BASE_URL = os.environ.get('ACME_SERVER_URL', 'http://localhost:8080')
-
-def create_jws(private_key, payload, protected_header):
-    """创建JWS签名"""
-    from cryptography.hazmat.primitives import hashes
-    from cryptography.hazmat.primitives.asymmetric import padding
-    import base64
-    import json
-    
-    # 编码payload
-    if payload == "" or payload == {}:
-        payload_b64 = ""
-    else:
-        payload_b64 = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip('=')
-    
-    # 编码protected header
-    protected_b64 = base64.urlsafe_b64encode(json.dumps(protected_header).encode()).decode().rstrip('=')
-    
-    # 创建签名输入
-    signing_input = f"{protected_b64}.{payload_b64}"
-    
-    # 签名
-    signature = private_key.sign(
-        signing_input.encode(),
-        padding.PKCS1v15(),
-        hashes.SHA256()
-    )
-    signature_b64 = base64.urlsafe_b64encode(signature).decode().rstrip('=')
-    
-    return {
-        "protected": protected_b64,
-        "payload": payload_b64,
-        "signature": signature_b64
-    }
-
-def generate_keypair():
-    """生成RSA密钥对"""
-    private_key = rsa.generate_private_key(
-        public_exponent=65537,
-        key_size=2048,
-    )
-    
-    # 获取公钥参数
-    public_key = private_key.public_key()
-    public_numbers = public_key.public_numbers()
-    
-    # 转换为Base64URL编码
-    n_bytes = public_numbers.n.to_bytes((public_numbers.n.bit_length() + 7) // 8, byteorder='big')
-    e_bytes = public_numbers.e.to_bytes((public_numbers.e.bit_length() + 7) // 8, byteorder='big')
-    
-    n_b64 = base64.urlsafe_b64encode(n_bytes).decode('utf-8').rstrip('=')
-    e_b64 = base64.urlsafe_b64encode(e_bytes).decode('utf-8').rstrip('=')
-    
-    return private_key, n_b64, e_b64
 
 def calculate_jwk_thumbprint(n_b64, e_b64):
     """计算JWK的thumbprint，使用与服务端相同的逻辑"""
@@ -109,39 +56,13 @@ def test_key_authorization_calculation():
     
     # 创建账户
     print("\n1️⃣ 创建账户...")
-    nonce_response = requests.get(f"{DEFAULT_BASE_URL}/new-nonce")
-    nonce = nonce_response.headers.get('Replay-Nonce')
-    
-    account_payload = {
-        "contact": ["mailto:test@example.com"],
-        "termsOfServiceAgreed": True
-    }
-    
-    protected_header = {
-        "alg": "RS256",
-        "jwk": {
-            "kty": "RSA",
-            "n": n_b64,
-            "e": e_b64
-        },
-        "url": f"{DEFAULT_BASE_URL}/new-account",
-        "nonce": nonce
-    }
-    
-    jws = create_jws(private_key, account_payload, protected_header)
-    
-    response = requests.post(
-        f"{DEFAULT_BASE_URL}/new-account",
-        headers={'Content-Type': 'application/jose+json'},
-        data=json.dumps(jws)
-    )
-    
-    if response.status_code != 201:
-        print(f"❌ 创建账户失败: {response.status_code} - {response.text}")
+    account_response = create_account(private_key, n_b64, e_b64)
+    if not account_response:
+        print("❌ 创建账户失败")
         return False
     
-    account_data = response.json()
-    account_url = response.headers.get('Location')
+    account_data = account_response.json()
+    account_url = account_response.headers.get('Location')
     print(f"✅ 账户创建成功: {account_url}")
     
     # 创建订单
@@ -150,34 +71,12 @@ def test_key_authorization_calculation():
         {"type": "dns", "value": "test.example.com"}
     ]
     
-    nonce_response = requests.get(f"{DEFAULT_BASE_URL}/new-nonce")
-    nonce = nonce_response.headers.get('Replay-Nonce')
-    
-    order_payload = {
-        "identifiers": identifiers
-    }
-    
-    protected_header = {
-        "alg": "RS256",
-        "kid": account_url,
-        "url": f"{DEFAULT_BASE_URL}/new-order",
-        "nonce": nonce
-    }
-    
-    jws = create_jws(private_key, order_payload, protected_header)
-    
-    response = requests.post(
-        f"{DEFAULT_BASE_URL}/new-order",
-        headers={'Content-Type': 'application/jose+json'},
-        data=json.dumps(jws)
-    )
-    
-    if response.status_code != 201:
-        print(f"❌ 创建订单失败: {response.status_code} - {response.text}")
+    order_data = create_order(private_key, account_url, identifiers)
+    if not order_data:
+        print("❌ 创建订单失败")
         return False
     
-    order_data = response.json()
-    order_url = response.headers.get('Location')
+    order_url = f"{DEFAULT_BASE_URL}/order/{order_data.get('id')}"
     print(f"✅ 订单创建成功: {order_url}")
     
     # 获取授权和挑战信息
@@ -185,8 +84,7 @@ def test_key_authorization_calculation():
     authz_urls = order_data.get('authorizations', [])
     
     for authz_url in authz_urls:
-        nonce_response = requests.get(f"{DEFAULT_BASE_URL}/new-nonce")
-        nonce = nonce_response.headers.get('Replay-Nonce')
+        nonce = get_nonce()
         
         protected_header = {
             "alg": "RS256",
@@ -260,7 +158,8 @@ def test_key_authorization_calculation():
     
     return True
 
-if __name__ == "__main__":
+def main():
+    """主测试函数"""
     print("🚀 开始测试Key Authorization计算")
     print(f"服务器URL: {DEFAULT_BASE_URL}")
     
@@ -270,3 +169,6 @@ if __name__ == "__main__":
         print("\n✅ 测试完成")
     else:
         print("\n❌ 测试失败")
+
+if __name__ == "__main__":
+    main()
