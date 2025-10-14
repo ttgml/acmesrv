@@ -50,7 +50,7 @@ and issues certificates using the specified CA certificate and private key.`,
 				log.Printf("Warning: Failed to close database: %v", err)
 			}
 		}()
-		
+
 		// 提供更友好的数据库状态提示
 		if db.IsNewDatabase() {
 			log.Printf("✨ Initialized new database: %s\n", dbPath)
@@ -60,7 +60,7 @@ and issues certificates using the specified CA certificate and private key.`,
 
 		// Initialize ACME service
 		acmeService := acme.NewService(ca, skipHTTP01, skipDNS01, db)
-		
+
 		// Set certificate validity days from command line parameter
 		if certValidityDays > 0 {
 			if certValidityDays > caValidDays {
@@ -73,17 +73,17 @@ and issues certificates using the specified CA certificate and private key.`,
 		} else {
 			log.Printf("Using default certificate validity period of 90 days\n")
 		}
-		
+
 		// Start cleanup routine for expired revocations
 		acmeService.StartCleanupRoutine()
 
 		// Initialize HTTP server
-	handler := server.NewHandler(acmeService, debug)
-	
-	// If debug mode is enabled, log it
-	if debug {
-		log.Println("Debug logging is enabled")
-	}
+		handler := server.NewHandler(acmeService, debug)
+
+		// If debug mode is enabled, log it
+		if debug {
+			log.Println("Debug logging is enabled")
+		}
 
 		// Start server
 		addr := fmt.Sprintf("%s:%d", host, port)

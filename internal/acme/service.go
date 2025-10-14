@@ -473,12 +473,12 @@ func (s *Service) validateCSRAgainstOrder(csr *x509.CertificateRequest, order *O
 
 	// Get domains from CSR
 	csrDomains := make(map[string]bool)
-	
+
 	// Add the common name
 	if csr.Subject.CommonName != "" {
 		csrDomains[csr.Subject.CommonName] = true
 	}
-	
+
 	// Add SANs (Subject Alternative Names)
 	for _, ext := range csr.Extensions {
 		if ext.Id.Equal([]int{2, 5, 29, 17}) { // OID for SubjectAltName
@@ -540,14 +540,14 @@ func (s *Service) NewOrder(accountID string, identifiers []Identifier, notBefore
 		if identifier.Type != "dns" {
 			return nil, fmt.Errorf("identifier %d: unsupported type '%s', only 'dns' is supported", i, identifier.Type)
 		}
-		
+
 		// 转换为小写进行重复检测（域名不区分大小写）
 		lowerValue := strings.ToLower(identifier.Value)
 		if seen[lowerValue] {
 			return nil, fmt.Errorf("identifier %d: duplicate domain '%s'", i, identifier.Value)
 		}
 		seen[lowerValue] = true
-		
+
 		if err := s.validateDomainName(identifier.Value); err != nil {
 			return nil, fmt.Errorf("identifier %d: %v", i, err)
 		}
@@ -851,7 +851,7 @@ func (s *Service) ValidateChallenge(challengeID string) (*Challenge, error) {
 				break
 			}
 		}
-		
+
 		if !hasValidChallenge {
 			log.Printf("Identifier index %d has no valid challenges", identifierIndex)
 			allIdentifiersValid = false

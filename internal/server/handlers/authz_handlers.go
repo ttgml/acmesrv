@@ -177,13 +177,22 @@ func (h *HandlerGroup) HandleAuthz(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// For wildcard domains, the identifier in the response should not include the "*." prefix
+	responseIdentifier := identifier
+	if strings.HasPrefix(identifier.Value, "*.") {
+		responseIdentifier = acme.Identifier{
+			Type:  identifier.Type,
+			Value: identifier.Value[2:], // Remove "*." prefix
+		}
+	}
+
 	// Prepare authorization response
 	authzResponse := map[string]interface{}{
 		"status":     authzStatus,
 		"expires":    time.Now().Add(DefaultAuthzExpiration).Format(time.RFC3339),
-		"identifier": identifier,
+		"identifier": responseIdentifier,
 		"challenges": challengesArray,
-		"wildcard": strings.HasPrefix(identifier.Value, "*."),
+		"wildcard": strings.HasPrefix(identifier.Value, "."),
 	}
 
 	// Return authorization details
