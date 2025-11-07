@@ -24,9 +24,8 @@ docker run -d -p 8080:8080 -v acme-data:/app/data --name acmesrv acmesrv
 docker run -d -p 8080:8080 -v /path/to/ca:/app/data --name acmesrv acmesrv server \
   --ca /app/data/ca.pem --key /app/data/ca.key
 
-# 使用自定义端口
-PORT=9000
-docker run -d -p ${PORT}:${PORT} -e DEFAULT_PORT=${PORT} -v acme-data:/app/data --name acmesrv acmesrv server --port ${PORT}
+# 自动跳过HTTP-01、DNS-01挑战，启用调试模式，设置证书有效期为30天
+docker run -d -p ${PORT}:${PORT} -e SKIP_HTTP01=true -e SKIP_DNS01=true -e DEBUG=true -e DAYS=30 -v acme-data:/app/data --name acmesrv acmesrv
 ```
 
 ### 本地运行
@@ -36,7 +35,7 @@ docker run -d -p ${PORT}:${PORT} -e DEFAULT_PORT=${PORT} -v acme-data:/app/data 
 go mod download
 
 # 构建
-go build -o acmesrv main.go
+go build
 
 # 运行服务器（需要CA证书）
 ./acmesrv server --ca /path/to/ca.pem --key /path/to/ca.key
@@ -56,13 +55,10 @@ openssl req -new -x509 -key ca.key -sha256 -out ca.pem -days 3650 -subj "/C=US/S
 - `--host`: 监听地址（默认：0.0.0.0）
 - `--port`: 监听端口（默认：8080）
 - `--db-path`: 数据库路径（默认：./acme.db）
-- `--skip-http01`: 跳过HTTP-01验证
-- `--skip-dns01`: 跳过DNS-01验证
+- `--skip-http01`: 跳过HTTP-01验证（默认：false）
+- `--skip-dns01`: 跳过DNS-01验证（默认：false）
 - `--days`: 证书有效期天数（默认：90）
-- `--debug`: 启用调试模式
-
-### 环境变量
-- `ACME_SERVER_URL`: 测试用的服务器URL（默认：http://localhost:8080）
+- `--debug`: 启用调试模式（默认：false）
 
 ## 许可证
 
