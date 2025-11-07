@@ -15,17 +15,17 @@ ACMESrv是一个用Go语言实现的ACME（Automatic Certificate Management Envi
 
 ```bash
 # 构建镜像
-docker build -t acmesrv .
+docker build -t acmesrv:v1 .
 
 # 运行容器（自动生成CA证书）
-docker run -d -p 8080:8080 -v acme-data:/app/data --name acmesrv acmesrv
+docker run -d -it -p 8080:8080 -v acme-data:/app/data acmesrv:v1
 
 # 或者使用自定义CA证书
-docker run -d -p 8080:8080 -v /path/to/ca:/app/data --name acmesrv acmesrv server \
+docker run -d -it -p 8080:8080 -v /path/to/ca:/app/data acmesrv:v1 server \
   --ca /app/data/ca.pem --key /app/data/ca.key
 
 # 自动跳过HTTP-01、DNS-01挑战，启用调试模式，设置证书有效期为30天
-docker run -d -p ${PORT}:${PORT} -e SKIP_HTTP01=true -e SKIP_DNS01=true -e DEBUG=true -e DAYS=30 -v acme-data:/app/data --name acmesrv acmesrv
+docker run -d -it -p 8080:8080 -e SKIP_HTTP01=true -e SKIP_DNS01=true -e DEBUG=true -e DAYS=30 -v acme-data:/app/data acmesrv:v1
 ```
 
 ### 本地运行
