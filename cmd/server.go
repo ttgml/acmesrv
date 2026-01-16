@@ -78,11 +78,16 @@ and issues certificates using the specified CA certificate and private key.`,
 		acmeService.StartCleanupRoutine()
 
 		// Initialize HTTP server
-		handler := server.NewHandler(acmeService, debug)
+		handler := server.NewHandler(acmeService, debug, cors)
 
 		// If debug mode is enabled, log it
 		if debug {
 			log.Println("Debug logging is enabled")
+		}
+
+		// If CORS is enabled, log it
+		if cors {
+			log.Println("CORS is enabled")
 		}
 
 		// Start server

@@ -169,6 +169,10 @@ func (s *Service) performAsyncChallengeValidation(challengeID string) {
 		// Update challenge status to invalid after all retries failed
 		challenge.Status = "invalid"
 		challenge.ValidatedAt = time.Now().Format(time.RFC3339)
+		challenge.Error = map[string]interface{}{
+			"type":   "urn:ietf:params:acme:error:rejectedIdentifier",
+			"detail": err.Error(),
+		}
 		if saveErr := s.db.SaveChallenge(challenge); saveErr != nil {
 			log.Printf("[ERROR] Failed to update challenge %s to invalid: %v", challengeID, saveErr)
 			return
@@ -180,6 +184,7 @@ func (s *Service) performAsyncChallengeValidation(challengeID string) {
 	// Update challenge status to valid
 	challenge.Status = "valid"
 	challenge.ValidatedAt = time.Now().Format(time.RFC3339)
+	challenge.Error = nil // Clear error if successful
 	if err := s.db.SaveChallenge(challenge); err != nil {
 		log.Printf("[ERROR] Failed to update challenge %s to valid: %v", challengeID, err)
 		return

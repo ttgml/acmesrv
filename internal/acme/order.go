@@ -17,21 +17,31 @@ func (s *Service) NewOrder(accountID string, identifiers []Identifier, notBefore
 	}
 
 	// Validate all identifiers
-	seen := make(map[string]bool) // 用于检测重复域名
+	seen := make(map[string]bool) // 用于检测重复标识符
 	for i, identifier := range identifiers {
-		if identifier.Type != "dns" {
-			return nil, fmt.Errorf("identifier %d: unsupported type '%s', only 'dns' is supported", i, identifier.Type)
-		}
+		if identifier.Type == "dns" {
+			// 转换为小写进行重复检测（域名不区分大小写）
+			lowerValue := strings.ToLower(identifier.Value)
+			if seen[lowerValue] {
+				return nil, fmt.Errorf("identifier %d: duplicate domain '%s'", i, identifier.Value)
+			}
+			seen[lowerValue] = true
 
-		// 转换为小写进行重复检测（域名不区分大小写）
-		lowerValue := strings.ToLower(identifier.Value)
-		if seen[lowerValue] {
-			return nil, fmt.Errorf("identifier %d: duplicate domain '%s'", i, identifier.Value)
-		}
-		seen[lowerValue] = true
+			if err := s.validateDomainName(identifier.Value); err != nil {
+				return nil, fmt.Errorf("identifier %d: %v", i, err)
+			}
+		} else if identifier.Type == "ip" {
+			// Validate IP address
+			if seen[identifier.Value] {
+				return nil, fmt.Errorf("identifier %d: duplicate IP address '%s'", i, identifier.Value)
+			}
+			seen[identifier.Value] = true
 
-		if err := s.validateDomainName(identifier.Value); err != nil {
-			return nil, fmt.Errorf("identifier %d: %v", i, err)
+			if err := s.validateIPAddress(identifier.Value); err != nil {
+				return nil, fmt.Errorf("identifier %d: %v", i, err)
+			}
+		} else {
+			return nil, fmt.Errorf("identifier %d: unsupported type '%s', only 'dns' and 'ip' are supported", i, identifier.Type)
 		}
 	}
 
@@ -46,6 +56,7 @@ func (s *Service) NewOrder(accountID string, identifiers []Identifier, notBefore
 		Identifiers: identifiers,
 		NotBefore:   notBefore,
 		NotAfter:    notAfter,
+		Expires:     time.Now().Add(7 * 24 * time.Hour), // 7天过期
 	}
 
 	// Store order in database
@@ -106,6 +117,11 @@ func (s *Service) FinalizeOrder(orderID string, csr []byte) (string, error) {
 		return "", errors.New("order is not ready")
 	}
 
+	// Update order status to processing (per RFC 8555 Section 7.4)
+	if err := s.UpdateOrderStatus(orderID, "processing"); err != nil {
+		return "", fmt.Errorf("failed to update order status to processing: %v", err)
+	}
+
 	// Parse CSR
 	x509csr, err := x509.ParseCertificateRequest(csr)
 	if err != nil {
@@ -153,8 +169,16 @@ func (s *Service) FinalizeOrder(orderID string, csr []byte) (string, error) {
 		return "", fmt.Errorf("failed to save certificate to database: %v", err)
 	}
 
-	// Update order status to valid
-	order.Status = "valid"
+	// Update order status to valid (using UpdateOrderStatus for proper validation)
+	if err := s.UpdateOrderStatus(orderID, "valid"); err != nil {
+		return "", fmt.Errorf("failed to update order status: %v", err)
+	}
+
+	// Get updated order to set certificate URL
+	order, err = s.db.GetOrderByID(orderID)
+	if err != nil {
+		return "", fmt.Errorf("failed to get updated order: %v", err)
+	}
 	order.CertURL = orderID // Use order ID as certificate reference
 
 	// Update order in database
@@ -185,8 +209,8 @@ func isValidOrderStatusTransition(fromStatus, toStatus string) bool {
 		"pending":    {"ready", "invalid"},
 		"ready":      {"processing", "invalid"},
 		"processing": {"valid", "invalid"},
-		"valid":      {},          // Terminal state
-		"invalid":    {"pending"}, // Allow retry
+		"valid":      {}, // Terminal state
+		"invalid":    {}, // Terminal state
 	}
 
 	allowed, exists := allowedTransitions[fromStatus]

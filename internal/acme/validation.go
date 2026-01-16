@@ -3,6 +3,7 @@ package acme
 import (
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 )
 
@@ -150,6 +151,26 @@ func (s *Service) validateDomainName(domain string) error {
 	// Reconstruct the validated domain for wildcard
 	if isWildcard {
 		domain = "*." + domain
+	}
+
+	return nil
+}
+
+// validateIPAddress validates an IP address
+func (s *Service) validateIPAddress(ipStr string) error {
+	if ipStr == "" {
+		return errors.New("IP address cannot be empty")
+	}
+
+	// Use net.ParseIP to validate IP address format
+	ip := net.ParseIP(ipStr)
+	if ip == nil {
+		return fmt.Errorf("invalid IP address format: %s", ipStr)
+	}
+
+	// Check if it's a valid IP address (not nil or zero value)
+	if ip.String() == "" {
+		return fmt.Errorf("invalid IP address: %s", ipStr)
 	}
 
 	return nil

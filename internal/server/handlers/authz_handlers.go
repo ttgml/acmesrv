@@ -5,14 +5,14 @@ import (
 	"log"
 	"net/http"
 	"strings"
-	"time"
 
 	"acmesrv/internal/acme"
 )
 
 // HandleAuthz handles the ACME authorization endpoint
 func (h *HandlerGroup) HandleAuthz(w http.ResponseWriter, r *http.Request) {
-	if r.Method != "POST" && r.Method != "GET" {
+	// ACME客户端使用POST-as-GET方法获取授权详情
+	if r.Method != "POST" {
 		h.HandleError(w, r, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
@@ -33,14 +33,14 @@ func (h *HandlerGroup) HandleAuthz(w http.ResponseWriter, r *http.Request) {
 		jws, err := h.ParseJWSRequest(r)
 		if err != nil {
 			h.HandleError(w, r, http.StatusBadRequest, err.Error())
-		return
+			return
 		}
 
 		// Extract account ID from JWS
 		accountID, err = h.GetAccountIDFromJWS(jws)
 		if err != nil {
 			h.HandleError(w, r, http.StatusUnauthorized, err.Error())
-		return
+			return
 		}
 	}
 
@@ -54,40 +54,25 @@ func (h *HandlerGroup) HandleAuthz(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Extract order ID and authorization index from authzID
-	// Assuming authzID format is orderID-index
-	lastDashIndex := strings.LastIndex(authzID, "-")
-	if lastDashIndex == -1 {
-		h.HandleError(w, r, http.StatusBadRequest, "Invalid authorization ID format")
+	// Get authorization from database
+	log.Printf("[DEBUG-AUTHZ] Getting authorization from database: %s", authzID)
+	authz, err := h.Service.GetAuthorizationByID(authzID)
+	if err != nil {
+		log.Printf("[DEBUG-AUTHZ] Failed to get authorization: %v", err)
+		h.HandleError(w, r, http.StatusNotFound, "Authorization not found")
 		return
 	}
-	orderID := authzID[:lastDashIndex]
-	authzIndexStr := authzID[lastDashIndex+1:]
-	
-	// Parse authorization index
-	var authzIndex int
-	if _, err := fmt.Sscanf(authzIndexStr, "%d", &authzIndex); err != nil {
-		h.HandleError(w, r, http.StatusBadRequest, "Invalid authorization index format")
-		return
-	}
-
-	// Generate new nonce
-	nonce := h.Service.NewNonce()
-	// Set Replay-Nonce header
-	w.Header().Set("Replay-Nonce", nonce)
-
-	// Set Link header for "up" relation pointing to the order
-	baseURL := h.GetBaseURL(r)
-	orderURL := fmt.Sprintf("%s/order/%s", baseURL, orderID)
-	w.Header().Set("Link", fmt.Sprintf("<%s>; rel=\"up\"", orderURL))
+	log.Printf("[DEBUG-AUTHZ] Got authorization: %+v", authz)
 
 	// Get order to verify it exists
-	// Using GetOrderByID from helper functions
-	order, err := h.GetOrderByID(orderID)
+	log.Printf("[DEBUG-AUTHZ] Getting order: %s", authz.OrderID)
+	order, err := h.GetOrderByID(authz.OrderID)
 	if err != nil {
+		log.Printf("[DEBUG-AUTHZ] Failed to get order: %v", err)
 		h.HandleError(w, r, http.StatusNotFound, "Order not found")
 		return
 	}
+	log.Printf("[DEBUG-AUTHZ] Got order: %+v", order)
 
 	// If account ID is provided (POST request), verify ownership
 	if accountID != "" && order.AccountID != accountID {
@@ -95,26 +80,37 @@ func (h *HandlerGroup) HandleAuthz(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Find the identifier for this authorization based on the index
-	var identifier acme.Identifier
-	if authzIndex >= 0 && authzIndex < len(order.Identifiers) {
-		identifier = order.Identifiers[authzIndex]
-	} else {
-		h.HandleError(w, r, http.StatusBadRequest, "Authorization index out of range")
+	// Set Link header for "up" relation pointing to the order
+	baseURL := h.GetBaseURL(r)
+	orderURL := fmt.Sprintf("%s/order/%s", baseURL, authz.OrderID)
+	w.Header().Set("Link", fmt.Sprintf("<%s>; rel=\"up\"", orderURL))
+
+	// Get all challenges for this authorization
+	allChallenges, err := h.Service.GetChallengesByOrderID(authz.OrderID)
+	if err != nil {
+		h.HandleError(w, r, http.StatusInternalServerError, err.Error())
 		return
 	}
 
-	// Get all challenges for this order
-	allChallenges, err := h.Service.GetChallengesByOrderID(orderID)
-	if err != nil {
-		h.HandleError(w, r, http.StatusInternalServerError, err.Error())
+	// Filter challenges to only include those for this specific identifier
+	// Find the identifier index for this authorization
+	identifierIndex := -1
+	for i, identifier := range order.Identifiers {
+		if identifier.Type == authz.Identifier.Type && identifier.Value == authz.Identifier.Value {
+			identifierIndex = i
+			break
+		}
+	}
+
+	if identifierIndex == -1 {
+		h.HandleError(w, r, http.StatusInternalServerError, "Failed to find identifier index")
 		return
 	}
 
 	// Filter challenges to only include those for this specific authorization index
 	var challenges []*acme.Challenge
 	for _, challenge := range allChallenges {
-		if challenge.IdentifierIndex == authzIndex {
+		if challenge.IdentifierIndex == identifierIndex {
 			challenges = append(challenges, challenge)
 		}
 	}
@@ -122,11 +118,11 @@ func (h *HandlerGroup) HandleAuthz(w http.ResponseWriter, r *http.Request) {
 	// If no challenges exist for this authorization, create appropriate challenges
 	if len(challenges) == 0 {
 		// Check if this is a wildcard domain
-		isWildcard := strings.HasPrefix(identifier.Value, "*.")
-		
+		isWildcard := strings.HasPrefix(authz.Identifier.Value, "*.")
+
 		if isWildcard {
 			// For wildcard domains, only DNS-01 challenge is allowed
-			challenge, err := h.Service.CreateChallenge(orderID, "dns-01", authzIndex)
+			challenge, err := h.Service.CreateChallenge(authz.OrderID, "dns-01", identifierIndex)
 			if err != nil {
 				h.HandleError(w, r, http.StatusInternalServerError, err.Error())
 				return
@@ -134,14 +130,14 @@ func (h *HandlerGroup) HandleAuthz(w http.ResponseWriter, r *http.Request) {
 			challenges = append(challenges, challenge)
 		} else {
 			// For regular domains, create both HTTP-01 and DNS-01 challenges
-			httpChallenge, err := h.Service.CreateChallenge(orderID, "http-01", authzIndex)
+			httpChallenge, err := h.Service.CreateChallenge(authz.OrderID, "http-01", identifierIndex)
 			if err != nil {
 				h.HandleError(w, r, http.StatusInternalServerError, err.Error())
 				return
 			}
 			challenges = append(challenges, httpChallenge)
-			
-			dnsChallenge, err := h.Service.CreateChallenge(orderID, "dns-01", authzIndex)
+
+			dnsChallenge, err := h.Service.CreateChallenge(authz.OrderID, "dns-01", identifierIndex)
 			if err != nil {
 				h.HandleError(w, r, http.StatusInternalServerError, err.Error())
 				return
@@ -150,51 +146,50 @@ func (h *HandlerGroup) HandleAuthz(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Determine authorization status based on challenges
-	authzStatus := "pending"
-	hasInvalid := false
-	for _, challenge := range challenges {
-		if challenge.Status == "valid" {
-			authzStatus = "valid"
-			break
-		} else if challenge.Status == "invalid" {
-			hasInvalid = true
-		}
-	}
-	// If no valid challenges but has invalid ones, set status to invalid
-	if authzStatus == "pending" && hasInvalid {
-		authzStatus = "invalid"
-	}
-
 	// Prepare challenges array for response
 	challengesArray := make([]map[string]interface{}, len(challenges))
 	for i, challenge := range challenges {
-		challengesArray[i] = map[string]interface{}{
+		challengeMap := map[string]interface{}{
 			"type":   challenge.Type,
 			"status": challenge.Status,
 			"token":  challenge.Token,
 			"url":    fmt.Sprintf("%s/challenge/%s", baseURL, challenge.ID),
 		}
+
+		// Add validation timestamp if available and status is valid
+		if challenge.Status == "valid" && challenge.ValidatedAt != "" {
+			challengeMap["validated"] = challenge.ValidatedAt
+		}
+
+		// Add error if challenge is invalid
+		if challenge.Status == "invalid" && challenge.Error != nil {
+			challengeMap["error"] = challenge.Error
+		}
+
+		challengesArray[i] = challengeMap
 	}
 
 	// For wildcard domains, the identifier in the response should not include the "*." prefix
-	responseIdentifier := identifier
-	if strings.HasPrefix(identifier.Value, "*.") {
+	responseIdentifier := authz.Identifier
+	if strings.HasPrefix(authz.Identifier.Value, "*.") {
 		responseIdentifier = acme.Identifier{
-			Type:  identifier.Type,
-			Value: identifier.Value[2:], // Remove "*." prefix
+			Type:  authz.Identifier.Type,
+			Value: authz.Identifier.Value[2:], // Remove "*." prefix
 		}
 	}
 
 	// Prepare authorization response
+	log.Printf("[DEBUG-AUTHZ] Preparing authorization response")
 	authzResponse := map[string]interface{}{
-		"status":     authzStatus,
-		"expires":    time.Now().Add(DefaultAuthzExpiration).Format(time.RFC3339),
+		"status":     authz.Status,
+		"expires":    authz.Expires,
 		"identifier": responseIdentifier,
 		"challenges": challengesArray,
-		"wildcard": strings.HasPrefix(identifier.Value, "."),
+		"wildcard":   strings.HasPrefix(authz.Identifier.Value, "*."),
 	}
 
 	// Return authorization details
+	log.Printf("[DEBUG-AUTHZ] Sending authorization response")
 	h.RespondWithJSON(w, r, http.StatusOK, authzResponse)
+	log.Printf("[DEBUG-AUTHZ] Authorization response sent successfully")
 }

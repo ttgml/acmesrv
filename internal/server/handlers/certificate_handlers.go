@@ -13,7 +13,7 @@ import (
 // HandleCertificate handles the ACME certificate download endpoint
 func (h *HandlerGroup) HandleCertificate(w http.ResponseWriter, r *http.Request) {
 	// ACME客户端使用POST-as-GET方法获取证书
-	if r.Method != "GET" && r.Method != "POST" {
+	if r.Method != "POST" {
 		h.HandleError(w, r, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}

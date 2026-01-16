@@ -10,6 +10,7 @@ type Account struct {
 	Key       []byte   `json:"key"`
 	Contact   []string `json:"contact"`
 	Status    string   `json:"status"`
+	Orders    string   `json:"orders,omitempty"`
 	CreatedAt string   `json:"created_at"`
 }
 
@@ -32,14 +33,26 @@ type Order struct {
 	Expires     time.Time    `json:"expires"`
 }
 
+// Authorization represents an ACME authorization
+type Authorization struct {
+	ID         string       `json:"id"`
+	OrderID    string       `json:"order_id"`
+	Identifier Identifier   `json:"identifier"`
+	Status     string       `json:"status"`
+	Expires    string       `json:"expires"`
+	Challenges []*Challenge `json:"challenges"`
+	Wildcard   bool         `json:"wildcard"`
+}
+
 // Challenge represents an ACME challenge
 type Challenge struct {
-	ID               string `json:"id"`
-	OrderID          string `json:"order_id"`
-	Type             string `json:"type"`
-	Token            string `json:"token"`
-	Status           string `json:"status"`
-	ValidatedAt      string `json:"validated_at"`
-	KeyAuthorization string `json:"key_authorization,omitempty"`
-	IdentifierIndex  int    `json:"identifier_index,omitempty"` // 对应的标识符索引
+	ID               string                 `json:"id"`
+	OrderID          string                 `json:"order_id"`
+	Type             string                 `json:"type"`
+	Token            string                 `json:"token"`
+	Status           string                 `json:"status"`
+	ValidatedAt      string                 `json:"validated_at"`
+	KeyAuthorization string                 `json:"key_authorization,omitempty"`
+	IdentifierIndex  int                    `json:"identifier_index,omitempty"`
+	Error            map[string]interface{} `json:"error,omitempty"`
 }

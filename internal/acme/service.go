@@ -40,10 +40,10 @@ func (s *Service) Directory(baseURL string) map[string]interface{} {
 		"revokeCert": fmt.Sprintf("%s/revoke-cert", baseURL),
 		"keyChange":  fmt.Sprintf("%s/key-change", baseURL),
 		"meta": map[string]interface{}{
-			"caaIdentities":  []string{"acmesrv"},
-			"termsOfService": fmt.Sprintf("%s/documents/tos.pdf", baseURL),
-			"website":        fmt.Sprintf("%s/", baseURL),
-			"openSource":     fmt.Sprintf("%s/", baseURL),
+			"termsOfService":          fmt.Sprintf("%s/documents/tos.pdf", baseURL),
+			"website":                 fmt.Sprintf("%s/", baseURL),
+			"caaIdentities":           []string{"acmesrv"},
+			"externalAccountRequired": false,
 		},
 	}
 }
@@ -83,4 +83,19 @@ func (s *Service) ValidateNonce(nonce string) bool {
 	// Consume the nonce (single use)
 	delete(s.nonces, nonce)
 	return true
+}
+
+// SaveAuthorization saves an authorization to the database
+func (s *Service) SaveAuthorization(authz *Authorization) error {
+	return s.db.SaveAuthorization(authz)
+}
+
+// GetAuthorizationByID gets an authorization by its ID
+func (s *Service) GetAuthorizationByID(id string) (*Authorization, error) {
+	return s.db.GetAuthorizationByID(id)
+}
+
+// GetAuthorizationsByOrderID gets all authorizations for an order
+func (s *Service) GetAuthorizationsByOrderID(orderID string) ([]*Authorization, error) {
+	return s.db.GetAuthorizationsByOrderID(orderID)
 }

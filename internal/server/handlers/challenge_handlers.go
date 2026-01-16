@@ -10,6 +10,7 @@ import (
 
 // HandleChallenge handles the ACME challenge endpoint for updating challenge status
 func (h *HandlerGroup) HandleChallenge(w http.ResponseWriter, r *http.Request) {
+	// ACME客户端使用POST-as-GET方法获取挑战详情
 	if r.Method != "POST" {
 		h.HandleError(w, r, http.StatusMethodNotAllowed, "Method not allowed")
 		return
@@ -56,11 +57,6 @@ func (h *HandlerGroup) HandleChallenge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Generate new nonce
-	nonce := h.Service.NewNonce()
-	// Set Replay-Nonce header
-	w.Header().Set("Replay-Nonce", nonce)
-
 	// Prepare challenge response with actual challenge data
 	baseURL := h.GetBaseURL(r)
 	challengeResponse := map[string]interface{}{
@@ -70,16 +66,44 @@ func (h *HandlerGroup) HandleChallenge(w http.ResponseWriter, r *http.Request) {
 		"url":    fmt.Sprintf("%s/challenge/%s", baseURL, challengeID),
 	}
 
-	// Add validation timestamp if available
-	if challenge.ValidatedAt != "" {
+	// Add validation timestamp if available and status is valid
+	if challenge.Status == "valid" && challenge.ValidatedAt != "" {
 		challengeResponse["validated"] = challenge.ValidatedAt
 	}
 
+	// Add error if challenge is invalid
+	if challenge.Status == "invalid" && challenge.Error != nil {
+		challengeResponse["error"] = challenge.Error
+	}
+
 	// Set Link header for "up" relation pointing to the authorization
-	// Use the actual order ID and identifier index from the challenge object
-	authzID := fmt.Sprintf("%s-%d", challenge.OrderID, challenge.IdentifierIndex)
-	authzURL := fmt.Sprintf("%s/authz/%s", baseURL, authzID)
-	w.Header().Set("Link", fmt.Sprintf("<%s>; rel=\"up\"", authzURL))
+	// Get the authorization for this challenge
+	authzList, err := h.Service.GetAuthorizationsByOrderID(challenge.OrderID)
+	if err != nil {
+		h.HandleError(w, r, http.StatusInternalServerError, "Failed to get authorization")
+		return
+	}
+
+	// Find the authorization that matches the challenge's identifier index
+	var authzID string
+	for _, authz := range authzList {
+		order, getOrderErr := h.Service.GetOrderByID(challenge.OrderID)
+		if getOrderErr != nil {
+			continue
+		}
+		if challenge.IdentifierIndex >= 0 && challenge.IdentifierIndex < len(order.Identifiers) {
+			if authz.Identifier.Type == order.Identifiers[challenge.IdentifierIndex].Type &&
+				authz.Identifier.Value == order.Identifiers[challenge.IdentifierIndex].Value {
+				authzID = authz.ID
+				break
+			}
+		}
+	}
+
+	if authzID != "" {
+		authzURL := fmt.Sprintf("%s/authz/%s", baseURL, authzID)
+		w.Header().Set("Link", fmt.Sprintf("<%s>; rel=\"up\"", authzURL))
+	}
 
 	// Return challenge details
 	h.RespondWithJSON(w, r, http.StatusOK, challengeResponse)

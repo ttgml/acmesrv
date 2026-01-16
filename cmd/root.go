@@ -17,6 +17,7 @@ var (
 	dbPath         string
 	debug          bool
 	certValidityDays int
+	cors           bool
 )
 
 // 配置常量
@@ -70,6 +71,7 @@ func init() {
 	rootCmd.PersistentFlags().StringVar(&dbPath, "db-path", DefaultDBPath, "Path to SQLite3 database file")
 	rootCmd.PersistentFlags().BoolVar(&debug, "debug", false, "Enable debug logging")
 	rootCmd.PersistentFlags().IntVar(&certValidityDays, "days", DefaultCertValidityDays, "Certificate validity period in days")
+	rootCmd.PersistentFlags().BoolVar(&cors, "cors", false, "Enable CORS headers for cross-origin requests")
 
 	// Cobra also supports local flags, which will only run
 	// when this action is called directly.
@@ -85,4 +87,5 @@ func init() {
 	viper.BindPFlag("dbPath", rootCmd.PersistentFlags().Lookup("db-path"))
 	viper.BindPFlag("debug", rootCmd.PersistentFlags().Lookup("debug"))
 	viper.BindPFlag("certValidityDays", rootCmd.PersistentFlags().Lookup("days"))
+	viper.BindPFlag("cors", rootCmd.PersistentFlags().Lookup("cors"))
 }

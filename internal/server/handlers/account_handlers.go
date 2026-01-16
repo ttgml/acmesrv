@@ -125,40 +125,9 @@ func (h *HandlerGroup) processAccountUpdate(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
-	// Check if this is a deactivation request and the account doesn't exist
-	// According to user request, we should ignore account not found errors for unregister
-	statusUpdate, statusUpdateExists := payload["status"].(string)
-	if !exists && statusUpdateExists && statusUpdate == "deactivated" {
-		// Account doesn't exist but user is trying to deactivate it
-		// Return a successful response with 200 OK instead of 404
-		log.Printf("[INFO] Ignoring deactivation of non-existent account")
-
-		// Generate new nonce
-		nonce := h.Service.NewNonce()
-		// Set Replay-Nonce header
-		w.Header().Set("Replay-Nonce", nonce)
-
-		// Set Location header if we have an account ID
-		baseURL := h.GetBaseURL(r)
-		if accountID != "" {
-			w.Header().Set("Location", fmt.Sprintf("%s/account/%s", baseURL, accountID))
-		} else if jwk != nil {
-			// Generate an account ID from JWK for Location header
-			if id, err := h.Service.GenerateAccountID(jwk); err == nil {
-				w.Header().Set("Location", fmt.Sprintf("%s/account/%s", baseURL, id))
-			}
-		}
-
-		// Return a success response with deactivated status
-		h.RespondWithJSON(w, r, http.StatusOK, map[string]interface{}{
-			"status": "deactivated",
-		})
-		return
-	}
-
 	// For other operations, we still need a valid account
 	if !exists {
-		h.HandleError(w, r, http.StatusNotFound, "account not found")
+		h.HandleError(w, r, http.StatusNotFound, "Account not found")
 		return
 	}
 	accountID = account.ID
@@ -171,10 +140,8 @@ func (h *HandlerGroup) processAccountUpdate(w http.ResponseWriter, r *http.Reque
 	}
 	account = updatedAccount
 
-	// Generate new nonce
-	nonce := h.Service.NewNonce()
-	// Set Replay-Nonce header
-	w.Header().Set("Replay-Nonce", nonce)
+	// Get base URL for constructing orders URL
+	baseURL := h.GetBaseURL(r)
 
 	// No need to set Location header here since it's already handled in previous code paths
 
@@ -183,16 +150,12 @@ func (h *HandlerGroup) processAccountUpdate(w http.ResponseWriter, r *http.Reque
 		"id":         account.ID,
 		"contact":    account.Contact,
 		"status":     account.Status,
+		"orders":     fmt.Sprintf("%s/account/%s/orders", baseURL, account.ID),
 		"created_at": account.CreatedAt,
 	}
 
-	// Convert Key from []byte back to JSON object
-	if len(account.Key) > 0 {
-		var jwk map[string]interface{}
-		if err := json.Unmarshal(account.Key, &jwk); err == nil {
-			accountMap["key"] = jwk
-		}
-	}
+	// Note: According to RFC 8555 Section 7.3.2, the key field should NOT be returned
+	// in account update responses. It is only returned in the initial account creation response.
 
 	// Return updated account details
 	h.RespondWithJSON(w, r, http.StatusOK, accountMap)
@@ -428,11 +391,6 @@ func (h *HandlerGroup) HandleNewAccount(w http.ResponseWriter, r *http.Request) 
 
 	// Handle onlyReturnExisting requests
 	if onlyReturnExisting {
-		// Generate new nonce
-		nonce := h.Service.NewNonce()
-		// Set Replay-Nonce header
-		w.Header().Set("Replay-Nonce", nonce)
-
 		// Set base URL for Location header
 		baseURL := h.GetBaseURL(r)
 
@@ -447,16 +405,12 @@ func (h *HandlerGroup) HandleNewAccount(w http.ResponseWriter, r *http.Request) 
 				"id":         existingAccount.ID,
 				"contact":    existingAccount.Contact,
 				"status":     existingAccount.Status,
+				"orders":     fmt.Sprintf("%s/account/%s/orders", baseURL, existingAccount.ID),
 				"created_at": existingAccount.CreatedAt,
 			}
 
-			// Convert Key from []byte back to JSON object
-			if len(existingAccount.Key) > 0 {
-				var jwkObj map[string]interface{}
-				if err := json.Unmarshal(existingAccount.Key, &jwkObj); err == nil {
-					accountMap["key"] = jwkObj
-				}
-			}
+			// Note: According to RFC 8555 Section 7.3.2, the key field should NOT be returned
+			// in onlyReturnExisting responses.
 
 			// Return existing account details
 			h.RespondWithJSON(w, r, http.StatusOK, accountMap)
@@ -495,11 +449,6 @@ func (h *HandlerGroup) HandleNewAccount(w http.ResponseWriter, r *http.Request) 
 				if exists {
 					log.Printf("[INFO] Account already exists, returning existing account: %s", existingAccount.ID)
 
-					// Generate new nonce
-					nonce := h.Service.NewNonce()
-					// Set Replay-Nonce header
-					w.Header().Set("Replay-Nonce", nonce)
-
 					// Set Location header
 					baseURL := h.GetBaseURL(r)
 					w.Header().Set("Location", fmt.Sprintf("%s/account/%s", baseURL, existingAccount.ID))
@@ -512,13 +461,8 @@ func (h *HandlerGroup) HandleNewAccount(w http.ResponseWriter, r *http.Request) 
 						"created_at": existingAccount.CreatedAt,
 					}
 
-					// Convert Key from []byte back to JSON object
-					if len(existingAccount.Key) > 0 {
-						var jwkObj map[string]interface{}
-						if err := json.Unmarshal(existingAccount.Key, &jwkObj); err == nil {
-							accountMap["key"] = jwkObj
-						}
-					}
+					// Note: According to RFC 8555 Section 7.3.2, the key field should NOT be returned
+					// when returning an existing account (account already exists case).
 
 					// Return existing account details with 200 status
 					h.RespondWithJSON(w, r, http.StatusOK, accountMap)
@@ -529,21 +473,16 @@ func (h *HandlerGroup) HandleNewAccount(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 
-		// Generate new nonce
-		nonce := h.Service.NewNonce()
-		// Set Replay-Nonce header
-		w.Header().Set("Replay-Nonce", nonce)
-
 		// Set Location header
 		baseURL := h.GetBaseURL(r)
 		w.Header().Set("Location", fmt.Sprintf("%s/account/%s", baseURL, account.ID))
 
 		// Convert account to a map for proper JSON serialization
-		// especially for the Key field which needs to be an object, not base64 encoded
 		accountMap := map[string]interface{}{
 			"id":         account.ID,
 			"contact":    account.Contact,
 			"status":     account.Status,
+			"orders":     fmt.Sprintf("%s/account/%s/orders", baseURL, account.ID),
 			"created_at": account.CreatedAt,
 		}
 
@@ -570,11 +509,6 @@ func (h *HandlerGroup) HandleNewAccount(w http.ResponseWriter, r *http.Request) 
 		if !exists {
 			log.Printf("[INFO] Handling potential unregister request for non-existent account")
 
-			// Generate new nonce
-			nonce := h.Service.NewNonce()
-			// Set Replay-Nonce header
-			w.Header().Set("Replay-Nonce", nonce)
-
 			// Set Location header with a generated account ID
 			baseURL := h.GetBaseURL(r)
 			accountID, err := h.Service.GenerateAccountID(jwk)
@@ -592,11 +526,6 @@ func (h *HandlerGroup) HandleNewAccount(w http.ResponseWriter, r *http.Request) 
 			// If account exists and onlyReturnExisting is true, return the existing account
 			log.Printf("[INFO] Account exists for onlyReturnExisting request: %s", existingAccount.ID)
 
-			// Generate new nonce
-			nonce := h.Service.NewNonce()
-			// Set Replay-Nonce header
-			w.Header().Set("Replay-Nonce", nonce)
-
 			// Set base URL for Location header
 			baseURL := h.GetBaseURL(r)
 			w.Header().Set("Location", fmt.Sprintf("%s/account/%s", baseURL, existingAccount.ID))
@@ -609,13 +538,8 @@ func (h *HandlerGroup) HandleNewAccount(w http.ResponseWriter, r *http.Request) 
 				"created_at": existingAccount.CreatedAt,
 			}
 
-			// Convert Key from []byte back to JSON object
-			if len(existingAccount.Key) > 0 {
-				var jwkObj map[string]interface{}
-				if err := json.Unmarshal(existingAccount.Key, &jwkObj); err == nil {
-					accountMap["key"] = jwkObj
-				}
-			}
+			// Note: According to RFC 8555 Section 7.3.2, the key field should NOT be returned
+			// in onlyReturnExisting responses.
 
 			// Return existing account details
 			h.RespondWithJSON(w, r, http.StatusOK, accountMap)

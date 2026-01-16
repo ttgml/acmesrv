@@ -12,15 +12,17 @@ type Handler struct {
 	handlers *handlers.HandlerGroup
 	mux      *http.ServeMux
 	Debug    bool
+	CORS     bool
 }
 
 // NewHandler creates a new HTTP handler
-func NewHandler(service handlers.Service, debug bool) *Handler {
+func NewHandler(service handlers.Service, debug bool, cors bool) *Handler {
 	handlersGroup := handlers.NewHandlerGroup(service, debug)
 	h := &Handler{
 		handlers: handlersGroup,
 		mux:      http.NewServeMux(),
 		Debug:    debug,
+		CORS:     cors,
 	}
 
 	// Define routes
@@ -29,8 +31,8 @@ func NewHandler(service handlers.Service, debug bool) *Handler {
 	h.mux.HandleFunc("/new-nonce", h.handlers.HandleNewNonce)
 	// ACME new account endpoint
 	h.mux.HandleFunc("/new-account", h.handlers.HandleNewAccount)
-	// ACME account endpoints
-	h.mux.HandleFunc("/account/", h.handlers.HandleAccount)
+	// Add account orders endpoint
+	h.mux.HandleFunc("/account/", h.handleAccountRequests)
 	// ACME new order endpoint
 	h.mux.HandleFunc("/new-order", h.handlers.HandleNewOrder)
 	// ACME order endpoints - 使用自定义处理器来区分GET和POST
@@ -56,11 +58,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Set content type
 	w.Header().Set("Content-Type", "application/json")
 
-	// Handle CORS
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Replay-Nonce, Authorization")
-	// Set Access-Control-Expose-Headers header
+	// Set CORS headers if enabled
+	if h.CORS {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+	}
+
+	// Set Access-Control-Expose-Headers header (required for ACME clients)
 	w.Header().Set("Access-Control-Expose-Headers", "Link, Replay-Nonce, Location")
 
 	// Handle OPTIONS requests
@@ -88,6 +93,68 @@ func (h *Handler) handleDirectory(w http.ResponseWriter, r *http.Request) {
 
 	// Return directory
 	h.handlers.RespondWithJSON(w, r, http.StatusOK, directory)
+}
+
+// handleAccountRequests handles account-related requests with method dispatch
+func (h *Handler) handleAccountRequests(w http.ResponseWriter, r *http.Request) {
+	// Check if this is an orders request
+	if strings.HasSuffix(r.URL.Path, "/orders") {
+		h.handleAccountOrders(w, r)
+		return
+	}
+
+	// Otherwise, handle account update
+	h.handlers.HandleAccount(w, r)
+}
+
+// handleAccountOrders handles the account orders endpoint
+func (h *Handler) handleAccountOrders(w http.ResponseWriter, r *http.Request) {
+	// This endpoint should use POST-as-GET
+	if r.Method != "POST" {
+		h.handlers.HandleError(w, r, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	// Extract account ID from URL
+	accountID := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/account/"), "/orders")
+	if accountID == "" {
+		h.handlers.HandleError(w, r, http.StatusBadRequest, "Invalid account ID")
+		return
+	}
+
+	// Parse JWS request
+	jws, err := h.handlers.ParseJWSRequest(r)
+	if err != nil {
+		h.handlers.HandleError(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	// Extract account ID from JWS to verify ownership
+	jwsAccountID, err := h.handlers.GetAccountIDFromJWS(jws)
+	if err != nil {
+		h.handlers.HandleError(w, r, http.StatusUnauthorized, err.Error())
+		return
+	}
+
+	// Verify account ownership
+	if jwsAccountID != accountID {
+		h.handlers.HandleError(w, r, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
+
+	// Get orders for this account
+	// Note: This requires adding a method to the Service interface to get orders by account ID
+	// For now, we'll return an empty list
+	orders := []string{}
+
+	// Generate new nonce
+	nonce := h.handlers.Service.NewNonce()
+	w.Header().Set("Replay-Nonce", nonce)
+
+	// Return orders list
+	h.handlers.RespondWithJSON(w, r, http.StatusOK, map[string]interface{}{
+		"orders": orders,
+	})
 }
 
 // handleOrder handles the ACME order endpoint with method dispatch

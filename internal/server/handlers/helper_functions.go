@@ -94,6 +94,27 @@ func (h *HandlerGroup) ParseJWSRequest(r *http.Request) (map[string]interface{},
 		return nil, fmt.Errorf("Missing nonce in protected header")
 	}
 
+	// Validate URL integrity (RFC 8555 Section 6.4.1)
+	if urlVal, ok := protectedJSON["url"].(string); ok {
+		// Always construct full URL for comparison
+		scheme := "http"
+		if r.TLS != nil {
+			scheme = "https"
+		}
+		// Use X-Forwarded-Host if available (for reverse proxy scenarios)
+		host := r.Host
+		if forwardedHost := r.Header.Get("X-Forwarded-Host"); forwardedHost != "" {
+			host = forwardedHost
+		}
+		expectedURL := fmt.Sprintf("%s://%s%s", scheme, host, r.URL.RequestURI())
+
+		if urlVal != expectedURL {
+			return nil, fmt.Errorf("URL mismatch in JWS header: expected %s, got %s", expectedURL, urlVal)
+		}
+	} else {
+		return nil, fmt.Errorf("Missing url in protected header")
+	}
+
 	// Get payload
 	payloadVal, ok := jws["payload"]
 	if !ok || payloadVal == nil {
@@ -179,6 +200,14 @@ func (h *HandlerGroup) SetCommonHeaders(w http.ResponseWriter, r *http.Request) 
 func (h *HandlerGroup) RespondWithJSON(w http.ResponseWriter, r *http.Request, statusCode int, data interface{}) {
 	// Set Link header pointing to directory (index relation)
 	h.SetCommonHeaders(w, r)
+
+	// Set Replay-Nonce header for all successful responses (RFC 8555 Section 6.5.1)
+	// Only set for 2xx status codes
+	if statusCode >= 200 && statusCode < 300 {
+		nonce := h.Service.NewNonce()
+		w.Header().Set("Replay-Nonce", nonce)
+	}
+
 	// Set Content-Type header
 	w.Header().Set("Content-Type", "application/json")
 	// Set status code
@@ -210,23 +239,60 @@ func (h *HandlerGroup) HandleError(w http.ResponseWriter, r *http.Request, statu
 
 	// Create error response
 	errorResponse := map[string]interface{}{
-		"type":   "urn:ietf:params:acme:error:badRequest",
-		"detail": message,
+		"detail":   message,
+		"instance": r.URL.String(),
 	}
 
 	// Adjust error type based on status code and message
 	switch statusCode {
 	case http.StatusNotFound:
-		errorResponse["type"] = "urn:ietf:params:acme:error:malformed"
+		// Check if this is an account not found error
+		if strings.Contains(message, "account") || strings.Contains(message, "Account") {
+			errorResponse["type"] = "urn:ietf:params:acme:error:accountDoesNotExist"
+		} else {
+			errorResponse["type"] = "urn:ietf:params:acme:error:malformed"
+		}
 	case http.StatusUnauthorized:
 		errorResponse["type"] = "urn:ietf:params:acme:error:unauthorized"
 	case http.StatusConflict:
 		errorResponse["type"] = "urn:ietf:params:acme:error:malformed"
 	case http.StatusBadRequest:
 		// Special case for certificate already revoked
-		if message == "Certificate already revoked" {
+		if strings.Contains(strings.ToLower(message), "already revoked") {
 			errorResponse["type"] = "urn:ietf:params:acme:error:alreadyRevoked"
+			// Special case for invalid CSR
+		} else if strings.Contains(strings.ToLower(message), "csr") {
+			errorResponse["type"] = "urn:ietf:params:acme:error:badCSR"
+			// Special case for invalid nonce
+		} else if strings.Contains(strings.ToLower(message), "nonce") {
+			errorResponse["type"] = "urn:ietf:params:acme:error:badNonce"
+			// Special case for invalid contact
+		} else if strings.Contains(strings.ToLower(message), "contact") {
+			errorResponse["type"] = "urn:ietf:params:acme:error:invalidContact"
+			// Special case for order not ready
+		} else if strings.Contains(strings.ToLower(message), "order is not ready") {
+			errorResponse["type"] = "urn:ietf:params:acme:error:orderNotReady"
+			// Special case for rate limited
+		} else if strings.Contains(strings.ToLower(message), "rate") {
+			errorResponse["type"] = "urn:ietf:params:acme:error:rateLimited"
+			// Special case for rejected identifier
+		} else if strings.Contains(strings.ToLower(message), "identifier") {
+			errorResponse["type"] = "urn:ietf:params:acme:error:rejectedIdentifier"
+			// Special case for external account required
+		} else if strings.Contains(strings.ToLower(message), "external account") {
+			errorResponse["type"] = "urn:ietf:params:acme:error:externalAccountRequired"
+			// Special case for user action required
+		} else if strings.Contains(strings.ToLower(message), "user action") {
+			errorResponse["type"] = "urn:ietf:params:acme:error:userActionRequired"
+		} else {
+			errorResponse["type"] = "urn:ietf:params:acme:error:malformed"
 		}
+	case http.StatusInternalServerError:
+		errorResponse["type"] = "urn:ietf:params:acme:error:serverInternal"
+	case http.StatusMethodNotAllowed:
+		errorResponse["type"] = "urn:ietf:params:acme:error:malformed"
+	default:
+		errorResponse["type"] = "urn:ietf:params:acme:error:malformed"
 	}
 
 	// Encode error response to JSON

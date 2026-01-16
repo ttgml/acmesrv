@@ -13,7 +13,7 @@ import (
 
 // Database 封装SQLite3数据库操作
 type Database struct {
-	DB          *sql.DB
+	DB            *sql.DB
 	isNewDatabase bool
 }
 
@@ -27,7 +27,7 @@ func NewDatabase(dbPath string) (*Database, error) {
 	if _, statErr := os.Stat(dbPath); os.IsNotExist(statErr) {
 		isNewDatabase = true
 	}
-	
+
 	// 连接到文件数据库
 	db, err = sql.Open("sqlite3", dbPath)
 	if err != nil {
@@ -87,6 +87,20 @@ func (db *Database) initTables() error {
 		validated_at TEXT,
 		key_authorization TEXT,
 		identifier_index INTEGER DEFAULT 0,
+		error TEXT,
+		FOREIGN KEY (order_id) REFERENCES orders(id)
+	);
+	`
+
+	// 创建authorizations表
+	authorizationsTable := `
+	CREATE TABLE IF NOT EXISTS authorizations (
+		id TEXT PRIMARY KEY,
+		order_id TEXT NOT NULL,
+		identifier TEXT NOT NULL,
+		status TEXT NOT NULL,
+		expires TEXT NOT NULL,
+		wildcard INTEGER DEFAULT 0,
 		FOREIGN KEY (order_id) REFERENCES orders(id)
 	);
 	`
@@ -120,6 +134,10 @@ func (db *Database) initTables() error {
 		return fmt.Errorf("failed to create challenges table: %v", err)
 	}
 
+	if _, err := db.DB.Exec(authorizationsTable); err != nil {
+		return fmt.Errorf("failed to create authorizations table: %v", err)
+	}
+
 	if _, err := db.DB.Exec(certificatesTable); err != nil {
 		return fmt.Errorf("failed to create certificates table: %v", err)
 	}
@@ -134,15 +152,15 @@ func (db *Database) IsNewDatabase() bool {
 
 // Certificate represents a stored certificate
 type Certificate struct {
-	ID               string    `json:"id"`
-	OrderID          string    `json:"order_id"`
-	CertificatePEM   []byte    `json:"certificate_pem"`
-	PrivateKeyPEM    []byte    `json:"private_key_pem,omitempty"`
-	SerialNumber     string    `json:"serial_number"`
-	Status           string    `json:"status"`
+	ID               string     `json:"id"`
+	OrderID          string     `json:"order_id"`
+	CertificatePEM   []byte     `json:"certificate_pem"`
+	PrivateKeyPEM    []byte     `json:"private_key_pem,omitempty"`
+	SerialNumber     string     `json:"serial_number"`
+	Status           string     `json:"status"`
 	RevokedAt        *time.Time `json:"revoked_at,omitempty"`
-	RevocationReason *int      `json:"revocation_reason,omitempty"`
-	CreatedAt        time.Time `json:"created_at"`
+	RevocationReason *int       `json:"revocation_reason,omitempty"`
+	CreatedAt        time.Time  `json:"created_at"`
 }
 
 // SaveCertificate saves a certificate to the database
@@ -267,7 +285,7 @@ func (db *Database) GetOrdersByAccountID(accountID string) ([]*Order, error) {
 	for rows.Next() {
 		order := &Order{}
 		var identifiersJSON string
-		
+
 		if err := rows.Scan(&order.ID, &order.AccountID, &order.Status, &identifiersJSON, &order.NotBefore, &order.NotAfter, &order.CertURL); err != nil {
 			return nil, fmt.Errorf("failed to scan order row: %v", err)
 		}
@@ -388,10 +406,18 @@ func (db *Database) GetOrderByID(id string) (*Order, error) {
 
 // SaveChallenge 保存挑战到数据库
 func (db *Database) SaveChallenge(challenge *Challenge) error {
-	// 插入或更新挑战
+	var errorJSON []byte
+	var err error
+	if challenge.Error != nil {
+		errorJSON, err = json.Marshal(challenge.Error)
+		if err != nil {
+			return fmt.Errorf("failed to marshal error: %v", err)
+		}
+	}
+
 	sql := `
-	INSERT INTO challenges (id, order_id, type, token, status, validated_at, key_authorization, identifier_index)
-	VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	INSERT INTO challenges (id, order_id, type, token, status, validated_at, key_authorization, identifier_index, error)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(id) DO UPDATE SET
 	order_id = excluded.order_id,
 	type = excluded.type,
@@ -399,10 +425,11 @@ func (db *Database) SaveChallenge(challenge *Challenge) error {
 	status = excluded.status,
 	validated_at = excluded.validated_at,
 	key_authorization = excluded.key_authorization,
-	identifier_index = excluded.identifier_index
+	identifier_index = excluded.identifier_index,
+	error = excluded.error
 	`
 
-	_, err := db.DB.Exec(sql, challenge.ID, challenge.OrderID, challenge.Type, challenge.Token, challenge.Status, challenge.ValidatedAt, challenge.KeyAuthorization, challenge.IdentifierIndex)
+	_, err = db.DB.Exec(sql, challenge.ID, challenge.OrderID, challenge.Type, challenge.Token, challenge.Status, challenge.ValidatedAt, challenge.KeyAuthorization, challenge.IdentifierIndex, errorJSON)
 	if err != nil {
 		return fmt.Errorf("failed to save challenge: %v", err)
 	}
@@ -412,15 +439,22 @@ func (db *Database) SaveChallenge(challenge *Challenge) error {
 
 // GetChallengeByID 从数据库获取挑战
 func (db *Database) GetChallengeByID(id string) (*Challenge, error) {
-	row := db.DB.QueryRow("SELECT id, order_id, type, token, status, validated_at, key_authorization, identifier_index FROM challenges WHERE id = ?", id)
+	row := db.DB.QueryRow("SELECT id, order_id, type, token, status, validated_at, key_authorization, identifier_index, error FROM challenges WHERE id = ?", id)
 
 	challenge := &Challenge{}
+	var errorJSON sql.NullString
 
-	if err := row.Scan(&challenge.ID, &challenge.OrderID, &challenge.Type, &challenge.Token, &challenge.Status, &challenge.ValidatedAt, &challenge.KeyAuthorization, &challenge.IdentifierIndex); err != nil {
+	if err := row.Scan(&challenge.ID, &challenge.OrderID, &challenge.Type, &challenge.Token, &challenge.Status, &challenge.ValidatedAt, &challenge.KeyAuthorization, &challenge.IdentifierIndex, &errorJSON); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, errors.New("challenge not found")
 		}
 		return nil, fmt.Errorf("failed to get challenge: %v", err)
+	}
+
+	if errorJSON.Valid {
+		if err := json.Unmarshal([]byte(errorJSON.String), &challenge.Error); err != nil {
+			return nil, fmt.Errorf("failed to unmarshal error: %v", err)
+		}
 	}
 
 	return challenge, nil
@@ -474,21 +508,21 @@ func (db *Database) RevokeCertificate(serialNumber string, reason int) error {
 	SET status = 'revoked', revoked_at = ?, revocation_reason = ?
 	WHERE serial_number = ? AND status = 'valid'
 	`
-	
+
 	result, err := db.DB.Exec(sql, now.Format(time.RFC3339), reason, serialNumber)
 	if err != nil {
 		return fmt.Errorf("failed to revoke certificate: %v", err)
 	}
-	
+
 	rowsAffected, err := result.RowsAffected()
 	if err != nil {
 		return fmt.Errorf("failed to check rows affected: %v", err)
 	}
-	
+
 	if rowsAffected == 0 {
 		return errors.New("certificate not found or already revoked")
 	}
-	
+
 	return nil
 }
 
@@ -590,6 +624,104 @@ func (db *Database) GetCertificateBySerialNumber(serialNumber string) (*Certific
 	}
 
 	return cert, nil
+}
+
+// SaveAuthorization saves an authorization to the database
+func (db *Database) SaveAuthorization(authz *Authorization) error {
+	identifierJSON, err := json.Marshal(authz.Identifier)
+	if err != nil {
+		return fmt.Errorf("failed to marshal identifier: %v", err)
+	}
+
+	wildcard := 0
+	if authz.Wildcard {
+		wildcard = 1
+	}
+
+	sql := `
+	INSERT INTO authorizations (id, order_id, identifier, status, expires, wildcard)
+	VALUES (?, ?, ?, ?, ?, ?)
+	ON CONFLICT(id) DO UPDATE SET
+	order_id = excluded.order_id,
+	identifier = excluded.identifier,
+	status = excluded.status,
+	expires = excluded.expires,
+	wildcard = excluded.wildcard
+	`
+
+	_, err = db.DB.Exec(sql, authz.ID, authz.OrderID, identifierJSON, authz.Status, authz.Expires, wildcard)
+	if err != nil {
+		return fmt.Errorf("failed to save authorization: %v", err)
+	}
+
+	return nil
+}
+
+// GetAuthorizationByID gets an authorization by its ID
+func (db *Database) GetAuthorizationByID(id string) (*Authorization, error) {
+	row := db.DB.QueryRow("SELECT id, order_id, identifier, status, expires, wildcard FROM authorizations WHERE id = ?", id)
+
+	authz := &Authorization{}
+	var identifierJSON string
+	var wildcard int
+
+	if err := row.Scan(&authz.ID, &authz.OrderID, &identifierJSON, &authz.Status, &authz.Expires, &wildcard); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, errors.New("authorization not found")
+		}
+		return nil, fmt.Errorf("failed to get authorization: %v", err)
+	}
+
+	if err := json.Unmarshal([]byte(identifierJSON), &authz.Identifier); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal identifier: %v", err)
+	}
+
+	authz.Wildcard = wildcard == 1
+
+	return authz, nil
+}
+
+// GetAuthorizationsByOrderID gets all authorizations for an order
+func (db *Database) GetAuthorizationsByOrderID(orderID string) ([]*Authorization, error) {
+	rows, err := db.DB.Query("SELECT id, order_id, identifier, status, expires, wildcard FROM authorizations WHERE order_id = ?", orderID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query authorizations: %v", err)
+	}
+	defer rows.Close()
+
+	var authorizations []*Authorization
+	for rows.Next() {
+		authz := &Authorization{}
+		var identifierJSON string
+		var wildcard int
+
+		if err := rows.Scan(&authz.ID, &authz.OrderID, &identifierJSON, &authz.Status, &authz.Expires, &wildcard); err != nil {
+			return nil, fmt.Errorf("failed to scan authorization row: %v", err)
+		}
+
+		if err := json.Unmarshal([]byte(identifierJSON), &authz.Identifier); err != nil {
+			return nil, fmt.Errorf("failed to unmarshal identifier: %v", err)
+		}
+
+		authz.Wildcard = wildcard == 1
+		authorizations = append(authorizations, authz)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating authorizations: %v", err)
+	}
+
+	return authorizations, nil
+}
+
+// UpdateAuthorizationStatus updates the status of an authorization
+func (db *Database) UpdateAuthorizationStatus(id string, status string) error {
+	sql := `UPDATE authorizations SET status = ? WHERE id = ?`
+	_, err := db.DB.Exec(sql, status, id)
+	if err != nil {
+		return fmt.Errorf("failed to update authorization status: %v", err)
+	}
+	return nil
 }
 
 // Close 关闭数据库连接

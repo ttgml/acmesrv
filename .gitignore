@@ -21,3 +21,4 @@ docker-compose.override.yml
 .docker/
 __pycache__/
 FIX_SUMMARY.md
+.trae

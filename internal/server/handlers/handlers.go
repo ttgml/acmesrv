@@ -27,6 +27,9 @@ type Service interface {
 	GetChallengesByOrderID(orderID string) ([]*acme.Challenge, error)
 	FinalizeOrder(orderID string, csrData []byte) (string, error)
 	RevokeCertificate(accountID string, certData []byte, reason int) error
+	SaveAuthorization(authz *acme.Authorization) error
+	GetAuthorizationByID(id string) (*acme.Authorization, error)
+	GetAuthorizationsByOrderID(orderID string) ([]*acme.Authorization, error)
 }
 
 // HandlerGroup represents a group of ACME handlers

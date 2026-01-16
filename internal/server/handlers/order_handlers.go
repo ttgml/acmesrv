@@ -1,10 +1,12 @@
 package handlers
 
 import (
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"log"
+	"math/big"
 	"net/http"
 	"strings"
 	"time"
@@ -14,8 +16,8 @@ import (
 
 // 时间配置常量
 const (
-	DefaultOrderExpiration  = 7 * 24 * time.Hour  // 订单默认过期时间：7天
-	DefaultAuthzExpiration  = 24 * time.Hour      // 授权默认过期时间：24小时
+	DefaultOrderExpiration = 7 * 24 * time.Hour // 订单默认过期时间：7天
+	DefaultAuthzExpiration = 24 * time.Hour     // 授权默认过期时间：24小时
 )
 
 // HandleNewOrder handles the ACME new order endpoint
@@ -97,19 +99,31 @@ func (h *HandlerGroup) HandleNewOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Generate new nonce
-	nonce := h.Service.NewNonce()
-	// Set Replay-Nonce header
-	w.Header().Set("Replay-Nonce", nonce)
-
 	// Set Location header
 	baseURL := h.GetBaseURL(r)
 	w.Header().Set("Location", fmt.Sprintf("%s/order/%s", baseURL, order.ID))
 
 	// Build authorization URLs - 为每个标识符创建一个授权URL
 	authorizationURLs := make([]string, 0)
-	for i := range identifiers {
-		authorizationURLs = append(authorizationURLs, fmt.Sprintf("%s/authz/%s-%d", baseURL, order.ID, i))
+	for _, identifier := range identifiers {
+		// Create authorization for this identifier
+		authzID := generateRandomString(16)
+		authz := &acme.Authorization{
+			ID:         authzID,
+			OrderID:    order.ID,
+			Identifier: identifier,
+			Status:     "pending",
+			Expires:    time.Now().Add(DefaultAuthzExpiration).Format(time.RFC3339),
+			Wildcard:   strings.HasPrefix(identifier.Value, "*."),
+		}
+
+		// Save authorization to database
+		if err := h.Service.SaveAuthorization(authz); err != nil {
+			h.HandleError(w, r, http.StatusInternalServerError, "Failed to save authorization")
+			return
+		}
+
+		authorizationURLs = append(authorizationURLs, fmt.Sprintf("%s/authz/%s", baseURL, authzID))
 	}
 
 	// Prepare order response
@@ -122,7 +136,7 @@ func (h *HandlerGroup) HandleNewOrder(w http.ResponseWriter, r *http.Request) {
 		"finalize":       fmt.Sprintf("%s/order/%s/finalize", baseURL, order.ID),
 		"account":        fmt.Sprintf("%s/account/%s", baseURL, accountID),
 	}
-	
+
 	// Only add notBefore and notAfter if they are not empty
 	if order.NotBefore != "" {
 		orderResponse["notBefore"] = order.NotBefore
@@ -137,6 +151,7 @@ func (h *HandlerGroup) HandleNewOrder(w http.ResponseWriter, r *http.Request) {
 
 // HandleOrder handles the ACME order endpoint
 func (h *HandlerGroup) HandleOrder(w http.ResponseWriter, r *http.Request) {
+	// ACME客户端使用POST-as-GET方法获取订单详情
 	if r.Method != "POST" {
 		h.HandleError(w, r, http.StatusMethodNotAllowed, "Method not allowed")
 		return
@@ -176,20 +191,24 @@ func (h *HandlerGroup) HandleOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Generate new nonce
-	nonce := h.Service.NewNonce()
-	// Set Replay-Nonce header
-	w.Header().Set("Replay-Nonce", nonce)
-
 	// Prepare order response using actual order data
 	baseURL := h.GetBaseURL(r)
-	
-	// Build authorization URLs
-	authzURLs := make([]string, 0)
-	for i := range order.Identifiers {
-		authzURLs = append(authzURLs, fmt.Sprintf("%s/authz/%s-%d", baseURL, order.ID, i))
+
+	log.Printf("[DEBUG-ORDER] Getting authorizations for order: %s", order.ID)
+	// Get authorizations from database for this order
+	authzList, err := h.Service.GetAuthorizationsByOrderID(order.ID)
+	log.Printf("[DEBUG-ORDER] Got authorizations: %d, err: %v", len(authzList), err)
+	if err != nil {
+		h.HandleError(w, r, http.StatusInternalServerError, "Failed to get authorizations")
+		return
 	}
-	
+
+	// Build authorization URLs from database
+	authzURLs := make([]string, 0)
+	for _, authz := range authzList {
+		authzURLs = append(authzURLs, fmt.Sprintf("%s/authz/%s", baseURL, authz.ID))
+	}
+
 	orderResponse := map[string]interface{}{
 		"id":             order.ID,
 		"status":         order.Status,
@@ -199,12 +218,12 @@ func (h *HandlerGroup) HandleOrder(w http.ResponseWriter, r *http.Request) {
 		"finalize":       fmt.Sprintf("%s/order/%s/finalize", baseURL, order.ID),
 		"account":        fmt.Sprintf("%s/account/%s", baseURL, order.AccountID),
 	}
-	
+
 	// Add certificate URL if order is valid
 	if order.Status == "valid" && order.CertURL != "" {
 		orderResponse["certificate"] = fmt.Sprintf("%s/cert/%s", baseURL, order.CertURL)
 	}
-	
+
 	// Add notBefore and notAfter if available (only if not empty)
 	if order.NotBefore != "" {
 		orderResponse["notBefore"] = order.NotBefore
@@ -215,6 +234,17 @@ func (h *HandlerGroup) HandleOrder(w http.ResponseWriter, r *http.Request) {
 
 	// Return order details
 	h.RespondWithJSON(w, r, http.StatusOK, orderResponse)
+}
+
+// generateRandomString generates a cryptographically secure random string
+func generateRandomString(length int) string {
+	const letters = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_"
+	result := make([]byte, length)
+	for i := range result {
+		num, _ := rand.Int(rand.Reader, big.NewInt(int64(len(letters))))
+		result[i] = letters[num.Int64()]
+	}
+	return string(result)
 }
 
 // HandleGetOrder handles GET requests for order details
@@ -238,20 +268,24 @@ func (h *HandlerGroup) HandleGetOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Generate new nonce
-	nonce := h.Service.NewNonce()
-	// Set Replay-Nonce header
-	w.Header().Set("Replay-Nonce", nonce)
-
 	// Prepare order response using actual order data
 	baseURL := h.GetBaseURL(r)
-	
-	// Build authorization URLs
-	authzURLs := make([]string, 0)
-	for i := range order.Identifiers {
-		authzURLs = append(authzURLs, fmt.Sprintf("%s/authz/%s-%d", baseURL, order.ID, i))
+
+	log.Printf("[DEBUG-ORDER-POST] Getting authorizations for order: %s", order.ID)
+	// Get authorizations from database for this order
+	authzList, err := h.Service.GetAuthorizationsByOrderID(order.ID)
+	log.Printf("[DEBUG-ORDER-POST] Got authorizations: %d, err: %v", len(authzList), err)
+	if err != nil {
+		h.HandleError(w, r, http.StatusInternalServerError, "Failed to get authorizations")
+		return
 	}
-	
+
+	// Build authorization URLs from database
+	authzURLs := make([]string, 0)
+	for _, authz := range authzList {
+		authzURLs = append(authzURLs, fmt.Sprintf("%s/authz/%s", baseURL, authz.ID))
+	}
+
 	orderResponse := map[string]interface{}{
 		"id":             order.ID,
 		"status":         order.Status,
@@ -261,12 +295,12 @@ func (h *HandlerGroup) HandleGetOrder(w http.ResponseWriter, r *http.Request) {
 		"finalize":       fmt.Sprintf("%s/order/%s/finalize", baseURL, order.ID),
 		"account":        fmt.Sprintf("%s/account/%s", baseURL, order.AccountID),
 	}
-	
+
 	// Add certificate URL if order is valid
 	if order.Status == "valid" && order.CertURL != "" {
 		orderResponse["certificate"] = fmt.Sprintf("%s/cert/%s", baseURL, order.CertURL)
 	}
-	
+
 	// Add notBefore and notAfter if available
 	if order.NotBefore != "" {
 		orderResponse["notBefore"] = order.NotBefore
@@ -358,11 +392,6 @@ func (h *HandlerGroup) HandleFinalizeOrder(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// Generate new nonce
-	nonce := h.Service.NewNonce()
-	// Set Replay-Nonce header
-	w.Header().Set("Replay-Nonce", nonce)
-
 	// Get the actual order data after finalization
 	finalizedOrder, err := h.GetOrderByID(orderID)
 	if err != nil {
@@ -372,13 +401,20 @@ func (h *HandlerGroup) HandleFinalizeOrder(w http.ResponseWriter, r *http.Reques
 
 	// Prepare order response using actual order data
 	baseURL := h.GetBaseURL(r)
-	
-	// Build authorization URLs
-	authzURLs := make([]string, 0)
-	for i := range order.Identifiers {
-		authzURLs = append(authzURLs, fmt.Sprintf("%s/authz/%s-%d", baseURL, order.ID, i))
+
+	// Get authorizations from database for this order
+	authzList, err := h.Service.GetAuthorizationsByOrderID(finalizedOrder.ID)
+	if err != nil {
+		h.HandleError(w, r, http.StatusInternalServerError, "Failed to get authorizations")
+		return
 	}
-	
+
+	// Build authorization URLs from database
+	authzURLs := make([]string, 0)
+	for _, authz := range authzList {
+		authzURLs = append(authzURLs, fmt.Sprintf("%s/authz/%s", baseURL, authz.ID))
+	}
+
 	orderResponse := map[string]interface{}{
 		"id":             finalizedOrder.ID,
 		"status":         finalizedOrder.Status,
@@ -389,7 +425,7 @@ func (h *HandlerGroup) HandleFinalizeOrder(w http.ResponseWriter, r *http.Reques
 		"account":        fmt.Sprintf("%s/account/%s", baseURL, finalizedOrder.AccountID),
 		"certificate":    fmt.Sprintf("%s/cert/%s", baseURL, certificateID),
 	}
-	
+
 	// Add notBefore and notAfter if available
 	if finalizedOrder.NotBefore != "" {
 		orderResponse["notBefore"] = finalizedOrder.NotBefore
