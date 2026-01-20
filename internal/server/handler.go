@@ -49,6 +49,8 @@ func NewHandler(service handlers.Service, debug bool, cors bool) *Handler {
 	h.mux.HandleFunc("/key-change", h.handlers.HandleKeyChange)
 	// HTTP-01 challenge validation endpoint
 	h.mux.HandleFunc("/.well-known/acme-challenge/", h.handlers.HandleHTTP01Challenge)
+	// CRL distribution point endpoint
+	h.mux.HandleFunc("/crl", h.handlers.HandleCRL)
 
 	return h
 }

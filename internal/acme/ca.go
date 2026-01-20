@@ -8,8 +8,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io/ioutil"
 	"math/big"
+	"os"
 	"time"
 )
 
@@ -17,12 +17,13 @@ import (
 type CA struct {
 	Certificate *x509.Certificate
 	PrivateKey  interface{}
+	CRLURL      string // CRL distribution point URL
 }
 
 // NewCA creates a new certificate authority from the given certificate and private key files
 func NewCA(certPath, keyPath string) (*CA, error) {
 	// Read CA certificate
-	caCertData, err := ioutil.ReadFile(certPath)
+	caCertData, err := os.ReadFile(certPath)
 	if err != nil {
 		return nil, errors.New("failed to read CA certificate: " + err.Error())
 	}
@@ -39,7 +40,7 @@ func NewCA(certPath, keyPath string) (*CA, error) {
 	}
 
 	// Read CA private key
-	caKeyData, err := ioutil.ReadFile(keyPath)
+	caKeyData, err := os.ReadFile(keyPath)
 	if err != nil {
 		return nil, errors.New("failed to read CA private key: " + err.Error())
 	}
@@ -80,7 +81,13 @@ func NewCA(certPath, keyPath string) (*CA, error) {
 	return &CA{
 		Certificate: caCert,
 		PrivateKey:  privateKey,
+		CRLURL:      "", // Default: no CRL URL
 	}, nil
+}
+
+// SetCRLURL sets the CRL distribution point URL
+func (ca *CA) SetCRLURL(url string) {
+	ca.CRLURL = url
 }
 
 // IssueCertificate issues a new certificate based on the given CSR
@@ -114,6 +121,11 @@ func (ca *CA) IssueCertificate(csr *x509.CertificateRequest, validityDays int) (
 	// Add IP addresses as SANs
 	if len(csr.IPAddresses) > 0 {
 		cert.IPAddresses = csr.IPAddresses
+	}
+
+	// Add CRL Distribution Points extension if CRL URL is configured
+	if ca.CRLURL != "" {
+		cert.CRLDistributionPoints = []string{ca.CRLURL}
 	}
 
 	// Create certificate

@@ -33,6 +33,12 @@ and issues certificates using the specified CA certificate and private key.`,
 			log.Fatalf("Failed to initialize CA: %v", err)
 		}
 
+		// Set CRL URL if configured
+		if crlURL != "" {
+			ca.SetCRLURL(crlURL)
+			log.Printf("CRL distribution point: %s\n", crlURL)
+		}
+
 		// Get CA certificate validity period
 		caCert := ca.Certificate
 		caValidDays := int(caCert.NotAfter.Sub(time.Now()).Hours() / 24)
@@ -58,8 +64,15 @@ and issues certificates using the specified CA certificate and private key.`,
 			log.Printf("Using existing database: %s\n", dbPath)
 		}
 
+		// Initialize rate limit configuration
+		rateLimitConfig := &acme.RateLimitConfig{
+			RequestsPerSecond: rateLimitRPS,
+			BurstSize:         rateLimitBurst,
+			Enabled:           rateLimitEnabled,
+		}
+
 		// Initialize ACME service
-		acmeService := acme.NewService(ca, skipHTTP01, skipDNS01, db)
+		acmeService := acme.NewService(ca, skipHTTP01, skipDNS01, db, rateLimitConfig, crlDays)
 
 		// Set certificate validity days from command line parameter
 		if certValidityDays > 0 {
@@ -88,6 +101,13 @@ and issues certificates using the specified CA certificate and private key.`,
 		// If CORS is enabled, log it
 		if cors {
 			log.Println("CORS is enabled")
+		}
+
+		// Log rate limit configuration
+		if rateLimitEnabled {
+			log.Printf("Rate limiting enabled: %.1f requests/second, burst size: %d\n", rateLimitRPS, rateLimitBurst)
+		} else {
+			log.Println("Rate limiting is disabled")
 		}
 
 		// Start server

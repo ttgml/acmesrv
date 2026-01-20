@@ -8,23 +8,30 @@ import (
 )
 
 var (
-	caCertPath     string
-	caKeyPath      string
-	host           string
-	port           int
-	skipHTTP01     bool
-	skipDNS01      bool
-	dbPath         string
-	debug          bool
+	caCertPath       string
+	caKeyPath        string
+	host             string
+	port             int
+	skipHTTP01       bool
+	skipDNS01        bool
+	dbPath           string
+	debug            bool
 	certValidityDays int
-	cors           bool
+	cors             bool
+	// Rate limiting
+	rateLimitEnabled bool
+	rateLimitRPS     float64
+	rateLimitBurst   int
+	// CRL
+	crlURL  string
+	crlDays int
 )
 
 // 配置常量
 const (
-	DefaultHost = "0.0.0.0"
-	DefaultPort = 8080
-	DefaultDBPath = "./acme.db"
+	DefaultHost             = "0.0.0.0"
+	DefaultPort             = 8080
+	DefaultDBPath           = "./acme.db"
 	DefaultCertValidityDays = 90
 )
 
@@ -73,9 +80,14 @@ func init() {
 	rootCmd.PersistentFlags().IntVar(&certValidityDays, "days", DefaultCertValidityDays, "Certificate validity period in days")
 	rootCmd.PersistentFlags().BoolVar(&cors, "cors", false, "Enable CORS headers for cross-origin requests")
 
-	// Cobra also supports local flags, which will only run
-	// when this action is called directly.
-	rootCmd.Flags().BoolP("toggle", "t", false, "Help message for toggle")
+	// Rate limiting flags
+	rootCmd.PersistentFlags().BoolVar(&rateLimitEnabled, "rate-limit", true, "Enable rate limiting")
+	rootCmd.PersistentFlags().Float64Var(&rateLimitRPS, "rate-limit-rps", 10.0, "Requests per second for rate limiting")
+	rootCmd.PersistentFlags().IntVar(&rateLimitBurst, "rate-limit-burst", 20, "Burst size for rate limiting")
+
+	// CRL flags
+	rootCmd.PersistentFlags().StringVar(&crlURL, "crl-url", "", "CRL distribution point URL (optional)")
+	rootCmd.PersistentFlags().IntVar(&crlDays, "crl-days", 7, "CRL validity period in days")
 
 	// Bind viper with cobra flags
 	viper.BindPFlag("ca", rootCmd.PersistentFlags().Lookup("ca"))
@@ -88,4 +100,9 @@ func init() {
 	viper.BindPFlag("debug", rootCmd.PersistentFlags().Lookup("debug"))
 	viper.BindPFlag("certValidityDays", rootCmd.PersistentFlags().Lookup("days"))
 	viper.BindPFlag("cors", rootCmd.PersistentFlags().Lookup("cors"))
+	viper.BindPFlag("rateLimitEnabled", rootCmd.PersistentFlags().Lookup("rate-limit"))
+	viper.BindPFlag("rateLimitRPS", rootCmd.PersistentFlags().Lookup("rate-limit-rps"))
+	viper.BindPFlag("rateLimitBurst", rootCmd.PersistentFlags().Lookup("rate-limit-burst"))
+	viper.BindPFlag("crlURL", rootCmd.PersistentFlags().Lookup("crl-url"))
+	viper.BindPFlag("crlDays", rootCmd.PersistentFlags().Lookup("crl-days"))
 }

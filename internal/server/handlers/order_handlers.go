@@ -3,7 +3,6 @@ package handlers
 import (
 	"crypto/rand"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"log"
 	"math/big"
@@ -34,17 +33,20 @@ func (h *HandlerGroup) HandleNewOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Debug logging for new-order request
-	if h.Debug {
-		log.Printf("[DEBUG] New order request received")
-		log.Printf("[DEBUG] Request URL: %s", r.URL.String())
-		log.Printf("[DEBUG] Request method: %s", r.Method)
-		log.Printf("[DEBUG] Request headers: %v", r.Header)
-		// Log JWS payload in a pretty format
-		if payload, ok := jws["payload"]; ok {
-			payloadJSON, _ := json.MarshalIndent(payload, "", "  ")
-			log.Printf("[DEBUG] JWS payload: %s", string(payloadJSON))
-		}
+	// Rate limiting check - use account ID or IP as identifier
+	clientIdentifier := h.getClientIdentifier(r, jws)
+	allowed, retryAfter := h.Service.CheckRateLimitWithRetry(clientIdentifier)
+	if !allowed {
+		w.Header().Set("Retry-After", fmt.Sprintf("%d", retryAfter))
+		h.HandleError(w, r, http.StatusTooManyRequests, fmt.Sprintf("Rate limit exceeded. Please retry after %d seconds", retryAfter))
+		return
+	}
+
+	// Extract account ID from JWS
+	accountID, err := h.GetAccountIDFromJWS(jws)
+	if err != nil {
+		h.HandleError(w, r, http.StatusUnauthorized, err.Error())
+		return
 	}
 
 	// Get payload with safe type checking
@@ -85,14 +87,7 @@ func (h *HandlerGroup) HandleNewOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Extract account ID from JWS
-	accountID, err := h.GetAccountIDFromJWS(jws)
-	if err != nil {
-		h.HandleError(w, r, http.StatusUnauthorized, err.Error())
-		return
-	}
-
-	// Create new order - 添加缺失的参数
+	// Create new order
 	order, err := h.Service.NewOrder(accountID, identifiers, "", "")
 	if err != nil {
 		h.HandleError(w, r, http.StatusBadRequest, err.Error())

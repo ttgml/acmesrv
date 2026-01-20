@@ -30,6 +30,15 @@ func (h *HandlerGroup) HandleChallenge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Rate limiting check - use account ID or IP as identifier
+	clientIdentifier := h.getClientIdentifier(r, jws)
+	allowed, retryAfter := h.Service.CheckRateLimitWithRetry(clientIdentifier)
+	if !allowed {
+		w.Header().Set("Retry-After", fmt.Sprintf("%d", retryAfter))
+		h.HandleError(w, r, http.StatusTooManyRequests, fmt.Sprintf("Rate limit exceeded. Please retry after %d seconds", retryAfter))
+		return
+	}
+
 	// Debug logging for challenge request
 	if h.Debug {
 		log.Printf("[DEBUG] Challenge request received")

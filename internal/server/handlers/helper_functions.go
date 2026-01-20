@@ -593,3 +593,41 @@ func (h *HandlerGroup) GetOrderByID(orderID string) (*acme.Order, error) {
 	}
 	return order, nil
 }
+
+// getClientIdentifier 获取客户端标识符用于速率限制
+// 优先使用账户ID，如果没有则使用IP地址
+func (h *HandlerGroup) getClientIdentifier(r *http.Request, jws map[string]interface{}) string {
+	// 尝试从JWS中提取账户ID
+	if jws != nil {
+		accountID, err := h.GetAccountIDFromJWS(jws)
+		if err == nil && accountID != "" {
+			return "account:" + accountID
+		}
+	}
+
+	// 使用IP地址作为标识符
+	// 处理代理情况
+	clientIP := r.RemoteAddr
+	if forwardedFor := r.Header.Get("X-Forwarded-For"); forwardedFor != "" {
+		// X-Forwarded-For 可能包含多个IP，取第一个
+		parts := strings.Split(forwardedFor, ",")
+		clientIP = strings.TrimSpace(parts[0])
+	}
+
+	// 移除端口号（如果存在）
+	if idx := strings.LastIndex(clientIP, ":"); idx != -1 {
+		// 检查是否是IPv6地址
+		if strings.Contains(clientIP, "[") {
+			// IPv6格式: [::1]:port
+			endIdx := strings.LastIndex(clientIP, "]")
+			if endIdx != -1 {
+				clientIP = clientIP[1:endIdx] // 移除方括号
+			}
+		} else {
+			// IPv4格式: 127.0.0.1:port
+			clientIP = clientIP[:idx]
+		}
+	}
+
+	return "ip:" + clientIP
+}

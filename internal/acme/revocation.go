@@ -38,6 +38,12 @@ func (s *Service) RevokeCertificate(accountID string, certData []byte, reason in
 		return fmt.Errorf("failed to revoke certificate in database: %v", err)
 	}
 
+	// Invalidate CRL cache if CRL is configured
+	if s.IsCRLConfigured() {
+		s.InvalidateCRLCache()
+		log.Printf("[DEBUG] CRL cache invalidated after revocation")
+	}
+
 	// Log the revocation
 	log.Printf("Certificate revoked: Serial=%s, Reason=%d, Account=%s", serialNumber, reason, accountID)
 

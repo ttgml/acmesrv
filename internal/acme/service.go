@@ -17,10 +17,12 @@ type Service struct {
 	nonces           map[string]time.Time // Store nonces with expiration time
 	nonceMutex       sync.RWMutex         // Mutex for nonce map access
 	certValidityDays int                  // Certificate validity period in days
+	rateLimiter      *RateLimiter         // Rate limiter for requests
+	crlManager       *CRLManager          // CRL manager
 }
 
 // NewService creates a new ACME service
-func NewService(ca *CA, skipHTTP01, skipDNS01 bool, db *Database) *Service {
+func NewService(ca *CA, skipHTTP01, skipDNS01 bool, db *Database, rateLimitConfig *RateLimitConfig, crlDays int) *Service {
 	return &Service{
 		ca:               ca,
 		skipHTTP01:       skipHTTP01,
@@ -28,6 +30,8 @@ func NewService(ca *CA, skipHTTP01, skipDNS01 bool, db *Database) *Service {
 		db:               db,
 		nonces:           make(map[string]time.Time),
 		certValidityDays: 90, // Default to 90 days
+		rateLimiter:      NewRateLimiter(rateLimitConfig),
+		crlManager:       NewCRLManager(ca, db, crlDays, ca.CRLURL),
 	}
 }
 
@@ -98,4 +102,49 @@ func (s *Service) GetAuthorizationByID(id string) (*Authorization, error) {
 // GetAuthorizationsByOrderID gets all authorizations for an order
 func (s *Service) GetAuthorizationsByOrderID(orderID string) ([]*Authorization, error) {
 	return s.db.GetAuthorizationsByOrderID(orderID)
+}
+
+// CheckRateLimit checks if a request is allowed based on rate limiting
+func (s *Service) CheckRateLimit(identifier string) bool {
+	return s.rateLimiter.Allow(identifier)
+}
+
+// CheckRateLimitWithRetry checks if a request is allowed and returns retry-after
+func (s *Service) CheckRateLimitWithRetry(identifier string) (bool, int) {
+	return s.rateLimiter.AllowWithLimit(identifier)
+}
+
+// GetRateLimitConfig gets the current rate limit configuration
+func (s *Service) GetRateLimitConfig() *RateLimitConfig {
+	return s.rateLimiter.GetConfig()
+}
+
+// UpdateRateLimitConfig updates the rate limit configuration
+func (s *Service) UpdateRateLimitConfig(config *RateLimitConfig) {
+	s.rateLimiter.UpdateConfig(config)
+}
+
+// GetCRL 获取 CRL 数据
+func (s *Service) GetCRL() ([]byte, error) {
+	return s.crlManager.GetCRL()
+}
+
+// IsCRLConfigured 检查 CRL 是否已配置
+func (s *Service) IsCRLConfigured() bool {
+	return s.crlManager.IsCRLConfigured()
+}
+
+// InvalidateCRLCache 使 CRL 缓存失效（在证书吊销时调用）
+func (s *Service) InvalidateCRLCache() {
+	s.crlManager.InvalidateCache()
+}
+
+// ShouldSkipHTTP01 检查是否跳过 HTTP-01 验证
+func (s *Service) ShouldSkipHTTP01() bool {
+	return s.skipHTTP01
+}
+
+// ShouldSkipDNS01 检查是否跳过 DNS-01 验证
+func (s *Service) ShouldSkipDNS01() bool {
+	return s.skipDNS01
 }

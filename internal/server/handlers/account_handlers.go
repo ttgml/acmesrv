@@ -175,6 +175,15 @@ func (h *HandlerGroup) HandleNewAccount(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// Rate limiting check - use IP address as identifier for new account requests
+	clientIdentifier := h.getClientIdentifier(r, jws)
+	allowed, retryAfter := h.Service.CheckRateLimitWithRetry(clientIdentifier)
+	if !allowed {
+		w.Header().Set("Retry-After", fmt.Sprintf("%d", retryAfter))
+		h.HandleError(w, r, http.StatusTooManyRequests, fmt.Sprintf("Rate limit exceeded. Please retry after %d seconds", retryAfter))
+		return
+	}
+
 	// Debug logging for new-account request
 	log.Printf("[INFO] New account request received from %s", r.RemoteAddr)
 	if h.Debug {

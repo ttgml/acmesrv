@@ -30,12 +30,18 @@ type Service interface {
 	SaveAuthorization(authz *acme.Authorization) error
 	GetAuthorizationByID(id string) (*acme.Authorization, error)
 	GetAuthorizationsByOrderID(orderID string) ([]*acme.Authorization, error)
+	CheckRateLimit(identifier string) bool
+	CheckRateLimitWithRetry(identifier string) (bool, int)
+	GetCRL() ([]byte, error)
+	IsCRLConfigured() bool
+	ShouldSkipHTTP01() bool
+	ShouldSkipDNS01() bool
 }
 
 // HandlerGroup represents a group of ACME handlers
 type HandlerGroup struct {
-	Service Service
-	Debug   bool
+	Service  Service
+	Debug    bool
 	jwsCache map[string]map[string]interface{}
 	cacheMu  sync.RWMutex
 }

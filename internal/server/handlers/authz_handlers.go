@@ -144,6 +144,38 @@ func (h *HandlerGroup) HandleAuthz(w http.ResponseWriter, r *http.Request) {
 			}
 			challenges = append(challenges, dnsChallenge)
 		}
+
+		// If skip mode is enabled, automatically validate challenges
+		if h.Debug {
+			log.Printf("[DEBUG-AUTHZ] Created %d challenges for authorization %s", len(challenges), authzID)
+		}
+
+		// Auto-validate challenges in skip mode
+		for _, challenge := range challenges {
+			// Check if this challenge type should be skipped
+			shouldSkip := false
+			if challenge.Type == "http-01" && h.Service.ShouldSkipHTTP01() {
+				shouldSkip = true
+				if h.Debug {
+					log.Printf("[DEBUG-AUTHZ] Auto-validating HTTP-01 challenge %s (skip mode enabled)", challenge.ID)
+				}
+			} else if challenge.Type == "dns-01" && h.Service.ShouldSkipDNS01() {
+				shouldSkip = true
+				if h.Debug {
+					log.Printf("[DEBUG-AUTHZ] Auto-validating DNS-01 challenge %s (skip mode enabled)", challenge.ID)
+				}
+			}
+
+			if shouldSkip {
+				// Validate the challenge
+				_, err := h.Service.ValidateChallenge(challenge.ID)
+				if err != nil {
+					log.Printf("[ERROR-AUTHZ] Failed to auto-validate challenge %s: %v", challenge.ID, err)
+				} else if h.Debug {
+					log.Printf("[DEBUG-AUTHZ] Challenge %s validation initiated", challenge.ID)
+				}
+			}
+		}
 	}
 
 	// Prepare challenges array for response

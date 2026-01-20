@@ -178,6 +178,11 @@ func (s *Service) performAsyncChallengeValidation(challengeID string) {
 			return
 		}
 		log.Printf("[ERROR] Challenge %s validation failed after retries: %v", challengeID, err)
+
+		// Update authorization status to invalid
+		if updateErr := s.updateAuthorizationStatus(challenge.OrderID, challenge.IdentifierIndex, true); updateErr != nil {
+			log.Printf("[ERROR] Failed to update authorization status for failed challenge %s: %v", challengeID, updateErr)
+		}
 		return
 	}
 
@@ -196,6 +201,82 @@ func (s *Service) performAsyncChallengeValidation(challengeID string) {
 	if err := s.checkAndUpdateOrderStatus(challenge.OrderID); err != nil {
 		log.Printf("[ERROR] Failed to update order status for challenge %s: %v", challengeID, err)
 	}
+
+	// Update authorization status based on validation result
+	if err := s.updateAuthorizationStatus(challenge.OrderID, challenge.IdentifierIndex, false); err != nil {
+		log.Printf("[ERROR] Failed to update authorization status for challenge %s: %v", challengeID, err)
+	}
+}
+
+// updateAuthorizationStatus updates the authorization status based on challenge results
+func (s *Service) updateAuthorizationStatus(orderID string, identifierIndex int, validationFailed bool) error {
+	// Get the order
+	order, err := s.db.GetOrderByID(orderID)
+	if err != nil || order == nil {
+		return fmt.Errorf("failed to get order: %v", err)
+	}
+
+	// Get the identifier for this authorization
+	if identifierIndex >= len(order.Identifiers) {
+		return fmt.Errorf("identifier index %d out of range", identifierIndex)
+	}
+	identifier := order.Identifiers[identifierIndex]
+
+	// Get all authorizations for this order
+	authorizations, err := s.db.GetAuthorizationsByOrderID(orderID)
+	if err != nil {
+		return fmt.Errorf("failed to get authorizations: %v", err)
+	}
+
+	// Find the authorization for this identifier
+	for _, authz := range authorizations {
+		if authz.Identifier.Type == identifier.Type && authz.Identifier.Value == identifier.Value {
+			// Get all challenges for this authorization
+			allChallenges, err := s.db.GetChallengesByOrderID(orderID)
+			if err != nil {
+				return fmt.Errorf("failed to get challenges: %v", err)
+			}
+
+			// Filter challenges for this authorization
+			var authzChallenges []*Challenge
+			for _, ch := range allChallenges {
+				if ch.IdentifierIndex == identifierIndex {
+					authzChallenges = append(authzChallenges, ch)
+				}
+			}
+
+			// Check challenge statuses
+			hasValidChallenge := false
+			hasInvalidChallenge := false
+			for _, ch := range authzChallenges {
+				if ch.Status == "valid" {
+					hasValidChallenge = true
+				}
+				if ch.Status == "invalid" {
+					hasInvalidChallenge = true
+				}
+			}
+
+			// Update authorization status
+			newStatus := authz.Status
+			if hasValidChallenge {
+				newStatus = "valid"
+			} else if hasInvalidChallenge {
+				newStatus = "invalid"
+			}
+
+			if newStatus != authz.Status {
+				authz.Status = newStatus
+				if err := s.db.SaveAuthorization(authz); err != nil {
+					return fmt.Errorf("failed to save authorization: %v", err)
+				}
+				log.Printf("Authorization %s updated to %s", authz.ID, newStatus)
+			}
+			break
+		}
+	}
+
+	return nil
 }
 
 // checkAndUpdateOrderStatus checks if all challenges for an order are valid and updates order status
