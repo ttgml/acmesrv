@@ -68,6 +68,11 @@ func (s *Service) GetChallengesByOrderID(orderID string) ([]*Challenge, error) {
 	return s.db.GetChallengesByOrderID(orderID)
 }
 
+// GetChallengeByID returns a challenge by its ID
+func (s *Service) GetChallengeByID(id string) (*Challenge, error) {
+	return s.db.GetChallengeByID(id)
+}
+
 // GetChallengeByToken returns a challenge by its token
 func (s *Service) GetChallengeByToken(token string) (*Challenge, error) {
 	return s.db.GetChallengeByToken(token)
@@ -81,7 +86,13 @@ func (s *Service) ValidateChallenge(challengeID string) (*Challenge, error) {
 		return nil, errors.New("challenge not found")
 	}
 
-	// Check if challenge is in pending status
+	// If the challenge is already valid, return it. Some clients re-POST a
+	// challenge after it has been validated (and skip mode validates eagerly).
+	if challenge.Status == "valid" {
+		return challenge, nil
+	}
+
+	// Only pending challenges can start validation.
 	if challenge.Status != "pending" {
 		return nil, fmt.Errorf("challenge is not in pending status, current status: %s", challenge.Status)
 	}
@@ -299,10 +310,13 @@ func (s *Service) checkAndUpdateOrderStatus(orderID string) error {
 		challengesByIdentifier[ch.IdentifierIndex] = append(challengesByIdentifier[ch.IdentifierIndex], ch)
 	}
 
-	// Check if each identifier has at least one valid challenge
+	// Check that EVERY identifier in the order has at least one valid challenge.
+	// Iterating over order.Identifiers (rather than over the challenges that
+	// happen to exist) is required: challenges are created lazily, so an
+	// identifier that was never attempted must not be treated as satisfied.
 	allIdentifiersValid := true
-	for identifierIndex, identifierChallenges := range challengesByIdentifier {
-		// For this identifier, check if at least one challenge is valid
+	for identifierIndex := range order.Identifiers {
+		identifierChallenges := challengesByIdentifier[identifierIndex]
 		hasValidChallenge := false
 		for _, ch := range identifierChallenges {
 			if ch.Status == "valid" {
@@ -375,18 +389,28 @@ func (s *Service) validateHTTP01Challenge(challenge *Challenge) error {
 	}
 	domain := order.Identifiers[challenge.IdentifierIndex].Value
 
+	// Refuse to validate hosts that resolve to non-public addresses (SSRF protection).
+	if err := validateChallengeHost(domain); err != nil {
+		return err
+	}
+
 	// Construct the validation URL
 	validationURL := fmt.Sprintf("http://%s/.well-known/acme-challenge/%s", domain, challenge.Token)
 
-	// Make HTTP request to the validation URL
-	resp, err := http.Get(validationURL)
+	// Make HTTP request to the validation URL with a bounded timeout.
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Get(validationURL)
 	if err != nil {
 		return fmt.Errorf("failed to fetch validation URL: %v", err)
 	}
 	defer resp.Body.Close()
 
-	// Read the response body
-	body, err := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("unexpected status code %d fetching validation URL", resp.StatusCode)
+	}
+
+	// Read a bounded amount of the response body.
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if err != nil {
 		return fmt.Errorf("failed to read response body: %v", err)
 	}
@@ -448,9 +472,10 @@ func (s *Service) validateDNS01Challenge(challenge *Challenge) error {
 	}
 	domain := order.Identifiers[challenge.IdentifierIndex].Value
 
-	// Calculate the DNS TXT record name
-	// For DNS-01 challenge, the record name is _acme-challenge.<domain>
-	recordName := fmt.Sprintf("_acme-challenge.%s", domain)
+	// Calculate the DNS TXT record name. For wildcard identifiers the "*."
+	// prefix is not part of the DNS name where the TXT record is published.
+	recordName := strings.TrimPrefix(domain, "*.")
+	recordName = fmt.Sprintf("_acme-challenge.%s", recordName)
 
 	// Calculate the expected TXT record value
 	// This is the base64url encoding of the SHA256 hash of the key authorization
@@ -482,5 +507,25 @@ func (s *Service) validateDNS01Challenge(challenge *Challenge) error {
 	}
 
 	log.Printf("DNS-01 validation completed successfully for challenge %s", challenge.ID)
+	return nil
+}
+
+// validateChallengeHost rejects challenge targets that resolve to non-public
+// addresses (loopback, private, link-local, unspecified, multicast) to prevent
+// the ACME server from being used as an SSRF proxy.
+func validateChallengeHost(host string) error {
+	ips, err := net.LookupIP(host)
+	if err != nil {
+		return fmt.Errorf("failed to resolve challenge host %s: %v", host, err)
+	}
+	if len(ips) == 0 {
+		return fmt.Errorf("challenge host %s did not resolve to any address", host)
+	}
+	for _, ip := range ips {
+		if ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() ||
+			ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
+			return fmt.Errorf("refusing to validate non-public address %s for host %s", ip, host)
+		}
+	}
 	return nil
 }

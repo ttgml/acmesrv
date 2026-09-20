@@ -7,13 +7,16 @@ import (
 
 // RateLimitConfig 速率限制配置
 type RateLimitConfig struct {
-	// RequestsPerSecond 每秒请求数（令牌桶容量）
+	// RequestsPerSecond 每秒请求数（令牌桶补充速率）
 	RequestsPerSecond float64 `json:"requests_per_second"`
-	// BurstSize 突发请求数（令牌桶大小）
+	// BurstSize 突发请求数（令牌桶容量）
 	BurstSize int `json:"burst_size"`
 	// Enabled 是否启用速率限制
 	Enabled bool `json:"enabled"`
 }
+
+// maxRateLimitBuckets 限制内存中跟踪的标识符数量上限
+const maxRateLimitBuckets = 10000
 
 // DefaultRateLimitConfig 默认速率限制配置
 func DefaultRateLimitConfig() *RateLimitConfig {
@@ -24,27 +27,70 @@ func DefaultRateLimitConfig() *RateLimitConfig {
 	}
 }
 
-// RateLimiter 速率限制器（使用令牌桶算法）
+// RateLimiter 速率限制器（每个标识符独立令牌桶）
 type RateLimiter struct {
-	config        *RateLimitConfig
-	tokens        float64
-	lastRefill    time.Time
-	mu            sync.Mutex
-	requestCounts map[string]*requestInfo // 按 IP 或账户 ID 跟踪请求
+	config  *RateLimitConfig
+	mu      sync.Mutex
+	buckets map[string]*tokenBucket // 按 IP 或账户 ID 跟踪
 }
 
-type requestInfo struct {
-	count     int
-	resetTime time.Time
+type tokenBucket struct {
+	tokens     float64
+	lastRefill time.Time
 }
 
 // NewRateLimiter 创建新的速率限制器
 func NewRateLimiter(config *RateLimitConfig) *RateLimiter {
 	return &RateLimiter{
-		config:        config,
-		tokens:        float64(config.BurstSize),
-		lastRefill:    time.Now(),
-		requestCounts: make(map[string]*requestInfo),
+		config:  config,
+		buckets: make(map[string]*tokenBucket),
+	}
+}
+
+// take 对单个标识符执行令牌桶算法，返回是否允许以及需要等待的秒数。
+// 调用方必须持有 rl.mu。
+func (rl *RateLimiter) take(identifier string) (bool, int) {
+	b := rl.buckets[identifier]
+	if b == nil {
+		b = &tokenBucket{tokens: float64(rl.config.BurstSize), lastRefill: time.Now()}
+		rl.buckets[identifier] = b
+	}
+
+	now := time.Now()
+	elapsed := now.Sub(b.lastRefill).Seconds()
+	b.tokens += elapsed * rl.config.RequestsPerSecond
+	if b.tokens > float64(rl.config.BurstSize) {
+		b.tokens = float64(rl.config.BurstSize)
+	}
+	b.lastRefill = now
+
+	if b.tokens >= 1 {
+		b.tokens--
+		return true, 0
+	}
+
+	retryAfter := int((1.0 - b.tokens) / rl.config.RequestsPerSecond)
+	if retryAfter < 1 {
+		retryAfter = 1
+	}
+	return false, retryAfter
+}
+
+// evictIfNeeded 限制内存占用。调用方必须持有 rl.mu。
+func (rl *RateLimiter) evictIfNeeded() {
+	if len(rl.buckets) <= maxRateLimitBuckets {
+		return
+	}
+	now := time.Now()
+	for id, b := range rl.buckets {
+		// 已完全回满的桶视为空闲客户端，可直接丢弃。
+		if now.Sub(b.lastRefill).Seconds()*rl.config.RequestsPerSecond >= float64(rl.config.BurstSize) {
+			delete(rl.buckets, id)
+		}
+	}
+	// 仍然过多则整体重置，避免内存无限增长。
+	if len(rl.buckets) > maxRateLimitBuckets {
+		rl.buckets = make(map[string]*tokenBucket)
 	}
 }
 
@@ -57,22 +103,9 @@ func (rl *RateLimiter) Allow(identifier string) bool {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
-	// 令牌桶算法：补充令牌
-	now := time.Now()
-	elapsed := now.Sub(rl.lastRefill).Seconds()
-	rl.tokens = rl.tokens + elapsed*rl.config.RequestsPerSecond
-	if rl.tokens > float64(rl.config.BurstSize) {
-		rl.tokens = float64(rl.config.BurstSize)
-	}
-	rl.lastRefill = now
-
-	// 检查是否有足够令牌
-	if rl.tokens >= 1 {
-		rl.tokens--
-		return true
-	}
-
-	return false
+	rl.evictIfNeeded()
+	allowed, _ := rl.take(identifier)
+	return allowed
 }
 
 // AllowWithLimit 检查是否允许请求，并返回限制信息
@@ -84,32 +117,14 @@ func (rl *RateLimiter) AllowWithLimit(identifier string) (allowed bool, retryAft
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
-	// 令牌桶算法：补充令牌
-	now := time.Now()
-	elapsed := now.Sub(rl.lastRefill).Seconds()
-	rl.tokens = rl.tokens + elapsed*rl.config.RequestsPerSecond
-	if rl.tokens > float64(rl.config.BurstSize) {
-		rl.tokens = float64(rl.config.BurstSize)
-	}
-	rl.lastRefill = now
-
-	// 检查是否有足够令牌
-	if rl.tokens >= 1 {
-		rl.tokens--
-		return true, 0
-	}
-
-	// 计算需要等待的时间（秒）
-	retryAfter = int((1.0 - rl.tokens) / rl.config.RequestsPerSecond)
-	if retryAfter < 1 {
-		retryAfter = 1
-	}
-
-	return false, retryAfter
+	rl.evictIfNeeded()
+	return rl.take(identifier)
 }
 
 // GetConfig 获取当前配置
 func (rl *RateLimiter) GetConfig() *RateLimitConfig {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
 	return rl.config
 }
 
@@ -124,7 +139,5 @@ func (rl *RateLimiter) UpdateConfig(config *RateLimitConfig) {
 func (rl *RateLimiter) Reset() {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
-	rl.tokens = float64(rl.config.BurstSize)
-	rl.lastRefill = time.Now()
-	rl.requestCounts = make(map[string]*requestInfo)
+	rl.buckets = make(map[string]*tokenBucket)
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -28,8 +29,9 @@ func NewDatabase(dbPath string) (*Database, error) {
 		isNewDatabase = true
 	}
 
-	// 连接到文件数据库
-	db, err = sql.Open("sqlite3", dbPath)
+	// 连接到文件数据库（开启 WAL、忙等待与外键约束）
+	dsn := "file:" + dbPath + "?_busy_timeout=5000&_journal_mode=WAL&_foreign_keys=on"
+	db, err = sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %v", err)
 	}
@@ -72,6 +74,7 @@ func (db *Database) initTables() error {
 		not_before TEXT,
 		not_after TEXT,
 		cert_url TEXT,
+		expires TEXT,
 		FOREIGN KEY (account_id) REFERENCES accounts(id)
 	);
 	`
@@ -140,6 +143,12 @@ func (db *Database) initTables() error {
 
 	if _, err := db.DB.Exec(certificatesTable); err != nil {
 		return fmt.Errorf("failed to create certificates table: %v", err)
+	}
+
+	// Migration for databases created before orders.expires existed. The error is
+	// ignored when the column is already present.
+	if _, err := db.DB.Exec(`ALTER TABLE orders ADD COLUMN expires TEXT`); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
+		return fmt.Errorf("failed to migrate orders.expires column: %v", err)
 	}
 
 	return nil
@@ -363,18 +372,25 @@ func (db *Database) SaveOrder(order *Order) error {
 
 	// 插入或更新订单
 	sql := `
-	INSERT INTO orders (id, account_id, status, identifiers, not_before, not_after, cert_url)
-	VALUES (?, ?, ?, ?, ?, ?, ?)
+	INSERT INTO orders (id, account_id, status, identifiers, not_before, not_after, cert_url, expires)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(id) DO UPDATE SET
 	account_id = excluded.account_id,
 	status = excluded.status,
 	identifiers = excluded.identifiers,
 	not_before = excluded.not_before,
 	not_after = excluded.not_after,
-	cert_url = excluded.cert_url
+	cert_url = excluded.cert_url,
+	expires = excluded.expires
 	`
 
-	_, err = db.DB.Exec(sql, order.ID, order.AccountID, order.Status, identifiersJSON, order.NotBefore, order.NotAfter, order.CertURL)
+	var expires *string
+	if !order.Expires.IsZero() {
+		e := order.Expires.Format(time.RFC3339)
+		expires = &e
+	}
+
+	_, err = db.DB.Exec(sql, order.ID, order.AccountID, order.Status, identifiersJSON, order.NotBefore, order.NotAfter, order.CertURL, expires)
 	if err != nil {
 		return fmt.Errorf("failed to save order: %v", err)
 	}
@@ -384,12 +400,13 @@ func (db *Database) SaveOrder(order *Order) error {
 
 // GetOrderByID 从数据库获取订单
 func (db *Database) GetOrderByID(id string) (*Order, error) {
-	row := db.DB.QueryRow("SELECT id, account_id, status, identifiers, not_before, not_after, cert_url FROM orders WHERE id = ?", id)
+	row := db.DB.QueryRow("SELECT id, account_id, status, identifiers, not_before, not_after, cert_url, expires FROM orders WHERE id = ?", id)
 
 	order := &Order{}
 	var identifiersJSON string
+	var expires sql.NullString
 
-	if err := row.Scan(&order.ID, &order.AccountID, &order.Status, &identifiersJSON, &order.NotBefore, &order.NotAfter, &order.CertURL); err != nil {
+	if err := row.Scan(&order.ID, &order.AccountID, &order.Status, &identifiersJSON, &order.NotBefore, &order.NotAfter, &order.CertURL, &expires); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, errors.New("order not found")
 		}
@@ -399,6 +416,12 @@ func (db *Database) GetOrderByID(id string) (*Order, error) {
 	// 解析identifiers JSON字符串
 	if err := json.Unmarshal([]byte(identifiersJSON), &order.Identifiers); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal identifiers: %v", err)
+	}
+
+	if expires.Valid {
+		if t, err := time.Parse(time.RFC3339, expires.String); err == nil {
+			order.Expires = t
+		}
 	}
 
 	return order, nil

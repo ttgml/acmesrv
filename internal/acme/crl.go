@@ -1,8 +1,8 @@
 package acme
 
 import (
+	"crypto"
 	"crypto/rand"
-	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -82,8 +82,8 @@ func (m *CRLManager) GenerateCRL() ([]byte, error) {
 		},
 	}
 
-	// 生成 CRL - 需要将 PrivateKey 转换为 crypto.Signer
-	privateKey, ok := m.ca.PrivateKey.(*rsa.PrivateKey)
+	// 生成 CRL - 需要将 PrivateKey 转换为 crypto.Signer（同时支持 RSA 与 ECDSA）
+	privateKey, ok := m.ca.PrivateKey.(crypto.Signer)
 	if !ok {
 		return nil, fmt.Errorf("unsupported private key type for CRL generation")
 	}

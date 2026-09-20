@@ -77,37 +77,28 @@ func (s *Service) verifyRevocationAuthority(accountID string, cert *x509.Certifi
 		return errors.New("certificate was not issued by this CA")
 	}
 
-	// Special case: certificate key revocation
-	// If the accountID is "certificate-key-revocation", it means the request is using the certificate key
-	// In this case, we allow revocation because possessing the private key proves control
-	if accountID == "certificate-key-revocation" {
-		return nil
+	if accountID == "" {
+		return errors.New("missing account ID for revocation")
 	}
 
-	// Find the order associated with this certificate
-	// We need to search by certificate serial number or other identifying information
-	// For now, we'll check if the account has any orders for the domains in the certificate
-
-	// Get all orders for this account
-	orders, err := s.db.GetOrdersByAccountID(accountID)
+	// The certificate must exist in our database and belong to an order owned by
+	// the requesting account. Merely having some order with a matching domain is
+	// NOT sufficient, because any account can create an order for any domain.
+	dbCert, err := s.db.GetCertificateBySerialNumber(cert.SerialNumber.String())
 	if err != nil {
-		return fmt.Errorf("failed to get orders for account: %v", err)
+		return errors.New("certificate was not issued by this CA")
 	}
 
-	// Check if any of the account's orders match the certificate domains
-	certDomains := append(cert.DNSNames, cert.Subject.CommonName)
-	for _, order := range orders {
-		for _, identifier := range order.Identifiers {
-			for _, domain := range certDomains {
-				if identifier.Value == domain {
-					// Found a matching domain in an order for this account
-					return nil
-				}
-			}
-		}
+	order, err := s.db.GetOrderByID(dbCert.OrderID)
+	if err != nil {
+		return errors.New("failed to find order for certificate")
 	}
 
-	return errors.New("account does not have authority to revoke this certificate")
+	if order.AccountID != accountID {
+		return errors.New("account does not have authority to revoke this certificate")
+	}
+
+	return nil
 }
 
 // IsCertificateRevoked checks if a certificate has been revoked

@@ -156,11 +156,10 @@ func (s *Service) UpdateAccountKey(accountID string, newJWK map[string]interface
 		return fmt.Errorf("failed to marshal new JWK: %v", err)
 	}
 
-	// Update account with new key
+	// Keep the account ID (kid) stable per RFC 8555 Section 7.3.5 and update the
+	// key in place, so the previous key can no longer be used to authenticate.
 	account.Key = newJWKBytes
-	account.ID = newAccountID
 
-	// Update account in database
 	if err := s.db.SaveAccount(account); err != nil {
 		return fmt.Errorf("failed to update account key in database: %v", err)
 	}

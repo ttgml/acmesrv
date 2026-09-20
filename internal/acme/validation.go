@@ -29,7 +29,7 @@ func (s *Service) validateDomainName(domain string) error {
 	}
 
 	// Check for invalid characters
-	invalidChars := []string{" ", "\t", "\n", "\r", "@", "#", "$", "%", "^", "&", "*", "(", ")", "+", "=", "{", "}", "[", "]", "|", "\\", ":", ";", "'", "\"", "<", ">", ",", "?", "/", "_"}
+	invalidChars := []string{" ", "\t", "\n", "\r", "@", "#", "$", "%", "^", "&", "*", "(", ")", "+", "=", "{", "}", "[", "]", "|", "\\", ":", ";", "'", "\"", "<", ">", ",", "?", "/"}
 	for _, char := range invalidChars {
 		if strings.Contains(domain, char) {
 			return fmt.Errorf("domain contains invalid character '%s'", char)
@@ -58,6 +58,12 @@ func (s *Service) validateDomainName(domain string) error {
 			return fmt.Errorf("label '%s' cannot start or end with hyphen", label)
 		}
 
+		// Underscores are tolerated inside a label (some ACME clients use them)
+		// but must not appear at the start or end.
+		if strings.HasPrefix(label, "_") || strings.HasSuffix(label, "_") {
+			return fmt.Errorf("label '%s' cannot start or end with underscore", label)
+		}
+
 		// Check for consecutive hyphens in the middle (IDN punycode check)
 		if strings.Contains(label, "--") && !strings.HasPrefix(label, "xn--") {
 			return fmt.Errorf("label '%s' contains consecutive hyphens", label)
@@ -84,7 +90,7 @@ func (s *Service) validateDomainName(domain string) error {
 		} else {
 			// Regular label validation
 			for _, ch := range label {
-				if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-') {
+				if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') {
 					return fmt.Errorf("label '%s' contains invalid character '%c'", label, ch)
 				}
 			}

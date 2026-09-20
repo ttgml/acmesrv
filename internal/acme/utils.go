@@ -30,9 +30,15 @@ func (s *Service) CleanupExpiredNonces() {
 	}
 }
 
-// StartCleanupRoutine starts a background routine to clean up expired revocations
-// Note: This function is now a no-op since we removed the memory cache
+// StartCleanupRoutine starts a background routine that periodically removes
+// expired nonces to bound memory usage.
 func (s *Service) StartCleanupRoutine() {
-	// Memory cache removed, cleanup not needed
-	log.Println("Cleanup routine started (no-op since memory cache removed)")
+	go func() {
+		ticker := time.NewTicker(5 * time.Minute)
+		defer ticker.Stop()
+		for range ticker.C {
+			s.CleanupExpiredNonces()
+		}
+	}()
+	log.Println("Started nonce cleanup routine")
 }
