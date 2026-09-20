@@ -148,7 +148,11 @@ func (h *HandlerGroup) SetCommonHeaders(w http.ResponseWriter, r *http.Request) 
 	// This mimics Let's Encrypt's behavior: Link: <https://acme-v02.api.letsencrypt.org/directory>;rel="index"
 	baseURL := h.GetBaseURL(r)
 	directoryURL := fmt.Sprintf("%s/directory", baseURL)
-	w.Header().Set("Link", fmt.Sprintf("<%s>;rel=\"index\"", directoryURL))
+	// Use Add, not Set: some handlers (challenge/authz) attach their own
+	// rel="up" link before responding, and RFC 8555 allows multiple Link
+	// values. Using Set here would silently drop the rel="up" link that
+	// clients such as certbot require.
+	w.Header().Add("Link", fmt.Sprintf("<%s>;rel=\"index\"", directoryURL))
 }
 
 // RespondWithJSON sends a JSON response with the specified status code

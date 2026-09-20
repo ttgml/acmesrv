@@ -2,7 +2,6 @@ package acme
 
 import (
 	"crypto/x509"
-	"encoding/asn1"
 	"errors"
 	"fmt"
 	"strings"
@@ -35,19 +34,14 @@ func (s *Service) validateCSRAgainstOrder(csr *x509.CertificateRequest, order *O
 		csrDomains[csr.Subject.CommonName] = true
 	}
 
-	// Add SANs (Subject Alternative Names)
-	for _, ext := range csr.Extensions {
-		if ext.Id.Equal([]int{2, 5, 29, 17}) { // OID for SubjectAltName
-			var sanExtension struct {
-				DNSNames []string `asn1:"optional,tag:2"`
-			}
-			_, err := asn1.Unmarshal(ext.Value, &sanExtension)
-			if err == nil {
-				for _, dnsName := range sanExtension.DNSNames {
-					csrDomains[dnsName] = true
-				}
-			}
-		}
+	// Add SANs (Subject Alternative Names). x509.ParseCertificateRequest has
+	// already decoded the SAN extension for us; parsing it by hand is error
+	// prone (and previously dropped the names, breaking real ACME clients).
+	for _, dnsName := range csr.DNSNames {
+		csrDomains[dnsName] = true
+	}
+	for _, ip := range csr.IPAddresses {
+		csrDomains[ip.String()] = true
 	}
 
 	// Check that all CSR domains are in the order
