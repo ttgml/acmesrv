@@ -6,7 +6,8 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rsa"
-	"crypto/sha256"
+	_ "crypto/sha256"
+	_ "crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -21,17 +22,6 @@ import (
 
 // ParseJWSRequest parses and validates a JWS request body
 func (h *HandlerGroup) ParseJWSRequest(r *http.Request) (map[string]interface{}, error) {
-	// Create a cache key based on request signature
-	cacheKey := fmt.Sprintf("%s:%s:%s", r.Method, r.URL.Path, r.RemoteAddr)
-
-	// Check cache first
-	h.cacheMu.RLock()
-	if cachedJWS, ok := h.jwsCache[cacheKey]; ok {
-		h.cacheMu.RUnlock()
-		return cachedJWS, nil
-	}
-	h.cacheMu.RUnlock()
-
 	// Read the body
 	bodyBytes, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -96,17 +86,7 @@ func (h *HandlerGroup) ParseJWSRequest(r *http.Request) (map[string]interface{},
 
 	// Validate URL integrity (RFC 8555 Section 6.4.1)
 	if urlVal, ok := protectedJSON["url"].(string); ok {
-		// Always construct full URL for comparison
-		scheme := "http"
-		if r.TLS != nil {
-			scheme = "https"
-		}
-		// Use X-Forwarded-Host if available (for reverse proxy scenarios)
-		host := r.Host
-		if forwardedHost := r.Header.Get("X-Forwarded-Host"); forwardedHost != "" {
-			host = forwardedHost
-		}
-		expectedURL := fmt.Sprintf("%s://%s%s", scheme, host, r.URL.RequestURI())
+		expectedURL := h.GetBaseURL(r) + r.URL.RequestURI()
 
 		if urlVal != expectedURL {
 			return nil, fmt.Errorf("URL mismatch in JWS header: expected %s, got %s", expectedURL, urlVal)
@@ -129,62 +109,37 @@ func (h *HandlerGroup) ParseJWSRequest(r *http.Request) (map[string]interface{},
 		log.Printf("[DEBUG] Raw payload string: %s", payloadStr)
 	}
 
-	// Handle empty payload (for GET-as-POST requests)
-	if payloadStr == "" {
-		// For empty payload, create an empty JSON object
-		payloadJSON := make(map[string]interface{})
-
-		// Return validated JWS with empty payload
-		validatedJWS := map[string]interface{}{
-			"protected": protectedJSON,
-			"payload":   payloadJSON,
-			"signature": signature,
+	// Decode payload. An empty payload denotes POST-as-GET (RFC 8555 Section 6.3)
+	// and MUST still be covered by the JWS signature verification below.
+	var payloadData []byte
+	payloadJSON := make(map[string]interface{})
+	if payloadStr != "" {
+		payloadData, err = base64.RawURLEncoding.DecodeString(payloadStr)
+		if err != nil {
+			return nil, fmt.Errorf("Invalid payload encoding: %v", err)
 		}
 
-		// Cache the result
-		cacheKey = fmt.Sprintf("%s:%s:%s", r.Method, r.URL.Path, r.RemoteAddr)
-		h.cacheMu.Lock()
-		h.jwsCache[cacheKey] = validatedJWS
-		h.cacheMu.Unlock()
+		if h.Debug && len(payloadData) > 0 {
+			log.Printf("[DEBUG] Decoded payload data: %s", string(payloadData))
+		}
 
-		return validatedJWS, nil
+		// Parse payload JSON
+		if err := json.Unmarshal(payloadData, &payloadJSON); err != nil {
+			return nil, fmt.Errorf("Invalid payload JSON: %v", err)
+		}
 	}
 
-	// Decode payload
-	payloadData, err := base64.RawURLEncoding.DecodeString(payloadStr)
-	if err != nil {
-		return nil, fmt.Errorf("Invalid payload encoding: %v", err)
-	}
-
-	if h.Debug && len(payloadData) > 0 {
-		log.Printf("[DEBUG] Decoded payload data: %s", string(payloadData))
-	}
-
-	// Parse payload JSON
-	var payloadJSON map[string]interface{}
-	if err := json.Unmarshal(payloadData, &payloadJSON); err != nil {
-		return nil, fmt.Errorf("Invalid payload JSON: %v", err)
-	}
-
-	// Verify signature
+	// Always verify the signature, including for empty POST-as-GET payloads.
 	if err := h.verifyJWSSignature(protectedData, payloadData, signature, protectedJSON); err != nil {
 		return nil, fmt.Errorf("Signature verification failed: %v", err)
 	}
 
 	// Return validated JWS with decoded data
-	validatedJWS := map[string]interface{}{
+	return map[string]interface{}{
 		"protected": protectedJSON,
 		"payload":   payloadJSON,
 		"signature": signature,
-	}
-
-	// Cache the result
-	cacheKey = fmt.Sprintf("%s:%s:%s", r.Method, r.URL.Path, r.RemoteAddr)
-	h.cacheMu.Lock()
-	h.jwsCache[cacheKey] = validatedJWS
-	h.cacheMu.Unlock()
-
-	return validatedJWS, nil
+	}, nil
 }
 
 // SetCommonHeaders sets common ACME response headers including Link to directory
@@ -228,6 +183,9 @@ func (h *HandlerGroup) RespondWithJSON(w http.ResponseWriter, r *http.Request, s
 func (h *HandlerGroup) HandleError(w http.ResponseWriter, r *http.Request, statusCode int, message string) {
 	// Set common ACME headers including Link to directory
 	h.SetCommonHeaders(w, r)
+
+	// RFC 8555 Section 6.5 requires a fresh Replay-Nonce on error responses too.
+	w.Header().Set("Replay-Nonce", h.Service.NewNonce())
 
 	// Always log errors for debugging
 	log.Printf("[ERROR] %d: %s", statusCode, message)
@@ -310,35 +268,35 @@ func (h *HandlerGroup) HandleError(w http.ResponseWriter, r *http.Request, statu
 func (h *HandlerGroup) GetBaseURL(r *http.Request) string {
 	// Get scheme (http or https)
 	scheme := "http"
-	if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+	if r.TLS != nil {
 		scheme = "https"
 	}
 
-	// Get host - 优先使用X-Forwarded-Host
 	host := r.Host
-	if forwardedHost := r.Header.Get("X-Forwarded-Host"); forwardedHost != "" {
-		host = forwardedHost
-	}
-
-	// Get port - 处理X-Forwarded-Port
 	port := ""
-	if forwardedPort := r.Header.Get("X-Forwarded-Port"); forwardedPort != "" {
-		// 检查是否需要添加端口（非标准端口）
-		if (scheme == "http" && forwardedPort != "80") || (scheme == "https" && forwardedPort != "443") {
-			port = ":" + forwardedPort
+	prefix := ""
+
+	// Only trust forwarding headers when explicitly configured to sit behind a
+	// trusted reverse proxy; otherwise they can be spoofed by clients.
+	if h.TrustProxy {
+		if r.Header.Get("X-Forwarded-Proto") == "https" {
+			scheme = "https"
 		}
+		if forwardedHost := r.Header.Get("X-Forwarded-Host"); forwardedHost != "" {
+			host = forwardedHost
+		}
+		if forwardedPort := r.Header.Get("X-Forwarded-Port"); forwardedPort != "" {
+			// 检查是否需要添加端口（非标准端口）
+			if (scheme == "http" && forwardedPort != "80") || (scheme == "https" && forwardedPort != "443") {
+				port = ":" + forwardedPort
+			}
+		}
+		prefix = r.Header.Get("X-Forwarded-Prefix")
 	}
 
-	// 构建完整的主机地址
 	fullHost := host + port
 
-	// 从X-Forwarded-Prefix头获取路径前缀（nginx可以设置）
-	if prefix := r.Header.Get("X-Forwarded-Prefix"); prefix != "" {
-		return fmt.Sprintf("%s://%s%s", scheme, fullHost, prefix)
-	}
-
-	// 默认情况：没有前缀
-	return fmt.Sprintf("%s://%s", scheme, fullHost)
+	return fmt.Sprintf("%s://%s%s", scheme, fullHost, prefix)
 }
 
 // GetAccountIDFromJWS extracts the account ID from a JWS request
@@ -439,17 +397,50 @@ func (h *HandlerGroup) verifyJWSSignature(protectedData, payloadData, signature 
 		return fmt.Errorf("missing JWK or kid in protected header")
 	}
 
+	// Determine the hash algorithm from the JWS "alg" header and require it to
+	// be consistent with the signing key type (prevents algorithm confusion).
+	alg, _ := protectedJSON["alg"].(string)
+	var hashFunc crypto.Hash
+	switch key := publicKey.(type) {
+	case *rsa.PublicKey:
+		switch alg {
+		case "RS256":
+			hashFunc = crypto.SHA256
+		case "RS384":
+			hashFunc = crypto.SHA384
+		case "RS512":
+			hashFunc = crypto.SHA512
+		default:
+			return fmt.Errorf("JWS alg %q is not valid for an RSA key", alg)
+		}
+	case *ecdsa.PublicKey:
+		switch {
+		case alg == "ES256" && key.Curve == elliptic.P256():
+			hashFunc = crypto.SHA256
+		case alg == "ES384" && key.Curve == elliptic.P384():
+			hashFunc = crypto.SHA384
+		case alg == "ES512" && key.Curve == elliptic.P521():
+			hashFunc = crypto.SHA512
+		default:
+			return fmt.Errorf("JWS alg %q does not match the EC curve", alg)
+		}
+	default:
+		return fmt.Errorf("unsupported key type")
+	}
+
 	// Create signing input: protected header + "." + payload
 	signingInput := base64.RawURLEncoding.EncodeToString(protectedData) + "." +
 		base64.RawURLEncoding.EncodeToString(payloadData)
 
-	// Hash the signing input using SHA-256
-	hash := sha256.Sum256([]byte(signingInput))
+	// Hash the signing input with the algorithm selected from "alg".
+	hasher := hashFunc.New()
+	hasher.Write([]byte(signingInput))
+	digest := hasher.Sum(nil)
 
 	// Verify signature based on key type
 	switch key := publicKey.(type) {
 	case *rsa.PublicKey:
-		return rsa.VerifyPKCS1v15(key, crypto.SHA256, hash[:], signature)
+		return rsa.VerifyPKCS1v15(key, hashFunc, digest, signature)
 	case *ecdsa.PublicKey:
 		// For ECDSA in JWS, signature format is R||S (P1363 format), not ASN.1 DER
 		// Each component should be curve size in bytes
@@ -463,7 +454,7 @@ func (h *HandlerGroup) verifyJWSSignature(protectedData, payloadData, signature 
 		s := new(big.Int).SetBytes(signature[curveSize:])
 
 		// Verify signature using ECDSA
-		if !ecdsa.Verify(key, hash[:], r, s) {
+		if !ecdsa.Verify(key, digest, r, s) {
 			return fmt.Errorf("ECDSA signature verification failed")
 		}
 		return nil
@@ -502,10 +493,14 @@ func (h *HandlerGroup) jwkToPublicKey(jwk map[string]interface{}) (crypto.Public
 		}
 
 		// Create RSA public key
-		return &rsa.PublicKey{
+		pub := &rsa.PublicKey{
 			N: new(big.Int).SetBytes(nBytes),
 			E: int(new(big.Int).SetBytes(eBytes).Int64()),
-		}, nil
+		}
+		if pub.N.BitLen() < 2048 {
+			return nil, fmt.Errorf("RSA key too small: %d bits (minimum 2048)", pub.N.BitLen())
+		}
+		return pub, nil
 
 	case "EC":
 		// Extract EC parameters
@@ -606,12 +601,13 @@ func (h *HandlerGroup) getClientIdentifier(r *http.Request, jws map[string]inter
 	}
 
 	// 使用IP地址作为标识符
-	// 处理代理情况
 	clientIP := r.RemoteAddr
-	if forwardedFor := r.Header.Get("X-Forwarded-For"); forwardedFor != "" {
-		// X-Forwarded-For 可能包含多个IP，取第一个
-		parts := strings.Split(forwardedFor, ",")
-		clientIP = strings.TrimSpace(parts[0])
+	if h.TrustProxy {
+		if forwardedFor := r.Header.Get("X-Forwarded-For"); forwardedFor != "" {
+			// X-Forwarded-For 可能包含多个IP，取第一个
+			parts := strings.Split(forwardedFor, ",")
+			clientIP = strings.TrimSpace(parts[0])
+		}
 	}
 
 	// 移除端口号（如果存在）

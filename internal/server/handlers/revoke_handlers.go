@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"reflect"
+	"strings"
 )
 
 // HandleRevokeCert handles the ACME certificate revocation endpoint
@@ -194,12 +195,13 @@ func (h *HandlerGroup) HandleRevokeCert(w http.ResponseWriter, r *http.Request) 
 		log.Printf("[DEBUG] About to call RevokeCertificate with accountID: %s", revocationAccountID)
 	}
 	if err := h.Service.RevokeCertificate(revocationAccountID, certData, reason); err != nil {
-		// Handle specific error cases
+		// Handle specific error cases. Errors may be wrapped, so match substrings.
 		if h.Debug {
 			log.Printf("[DEBUG] RevokeCertificate failed with error: %v", err)
 		}
-		switch err.Error() {
-		case "certificate already revoked":
+		msg := err.Error()
+		switch {
+		case strings.Contains(msg, "already revoked"):
 			// According to RFC 8555, if the certificate is already revoked, we should return 200 OK
 			// This is because the client requested revocation and the certificate is indeed revoked
 			if h.Debug {
@@ -211,10 +213,10 @@ func (h *HandlerGroup) HandleRevokeCert(w http.ResponseWriter, r *http.Request) 
 			w.WriteHeader(http.StatusOK)
 			w.Write([]byte("{}"))
 			return
-		case "certificate was not issued by this CA":
+		case strings.Contains(msg, "was not issued by this CA"):
 			h.HandleError(w, r, http.StatusBadRequest, "Certificate was not issued by this CA")
 			return
-		case "account does not have authority to revoke this certificate":
+		case strings.Contains(msg, "authority to revoke"):
 			h.HandleError(w, r, http.StatusUnauthorized, "Account does not have authority to revoke this certificate")
 			return
 		default:

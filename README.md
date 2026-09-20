@@ -59,6 +59,10 @@ openssl req -new -x509 -key ca.key -sha256 -out ca.pem -days 3650 -subj "/C=US/S
 - `--skip-dns01`: 跳过DNS-01验证（默认：false）
 - `--days`: 证书有效期天数（默认：90）
 - `--debug`: 启用调试模式（默认：false）
+- `--cors`: 启用 CORS 头（默认：false）
+- `--trust-proxy`: 信任反向代理传入的 `X-Forwarded-*` 头（默认：false，仅在可信反代后开启）
+- `--rate-limit`: 启用按账户/IP 的请求限流（默认：true）
+- `--tls-cert` / `--tls-key`: 直接以 HTTPS 方式监听（两者同时提供时生效）
 
 ## 许可证
 

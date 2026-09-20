@@ -26,126 +26,51 @@ func (h *HandlerGroup) HandleAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Debug logging for account update request
-	log.Printf("[INFO] Account update request received from %s", r.RemoteAddr)
-	if h.Debug {
-		log.Printf("[DEBUG] Request URL: %s", r.URL.String())
-		log.Printf("[DEBUG] Request method: %s", r.Method)
-		log.Printf("[DEBUG] Request headers: %v", r.Header)
-		// Log JWS payload in a pretty format
-		if payload, ok := jws["payload"]; ok {
-			payloadJSON, _ := json.MarshalIndent(payload, "", "  ")
-			log.Printf("[DEBUG] JWS payload: %s", string(payloadJSON))
-		}
-	}
-
-	// Initialize jwk variable
-	var jwk map[string]interface{}
-
-	// Get payload with safe type checking
-	payloadVal, ok := jws["payload"]
-	if !ok || payloadVal == nil {
-		// For unregister requests, payload might be empty or null
-		// Create a default payload with deactivated status
-		payload := map[string]interface{}{
-			"status": "deactivated",
-		}
-		// Proceed with processing the default payload
-		h.processAccountUpdate(w, r, jwk, "", payload)
+	// Authenticate the request: the account is identified by the JWS "kid".
+	authAccountID, err := h.GetAccountIDFromJWS(jws)
+	if err != nil {
+		h.HandleError(w, r, http.StatusUnauthorized, err.Error())
 		return
 	}
 
-	// Try to convert payload to map[string]interface{}
-	payload, ok := payloadVal.(map[string]interface{})
-	if !ok {
-		// If payload is not a map, create a simple payload for deactivation
-		// This handles cases where Certbot sends a different payload format for unregister
-		log.Printf("[INFO] Payload is not a map, creating default deactivation payload")
-		payload = map[string]interface{}{
-			"status": "deactivated",
-		}
+	// The account ID in the URL must match the authenticated account. This
+	// prevents an authenticated client from modifying another account (IDOR).
+	urlAccountID := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/account/"), "/")
+	if urlAccountID == "" || strings.Contains(urlAccountID, "/") || urlAccountID != authAccountID {
+		h.HandleError(w, r, http.StatusUnauthorized, "Account ID in URL does not match authenticated account")
+		return
 	}
 
-	// Extract JWK for account identification
-
-	// First try to get JWK from payload
-	jwkVal, ok := payload["jwk"]
-	if ok && jwkVal != nil {
-		jwkMap, ok := jwkVal.(map[string]interface{})
-		if ok {
-			jwk = jwkMap
-		}
-	}
-
-	// If JWK not found in payload, try to get it from protected header
-	if jwk == nil {
-		protectedVal, ok := jws["protected"]
-		if ok && protectedVal != nil {
-			protectedStr, ok := protectedVal.(string)
-			if ok {
-				// Decode protected header (base64 URL encoded)
-				protectedData, err := base64.RawURLEncoding.DecodeString(protectedStr)
-				if err == nil {
-					var protectedJSON map[string]interface{}
-					if err := json.Unmarshal(protectedData, &protectedJSON); err == nil {
-						if jwkVal, ok := protectedJSON["jwk"]; ok && jwkVal != nil {
-							if jwkMap, ok := jwkVal.(map[string]interface{}); ok {
-								jwk = jwkMap
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-
-	// If still no JWK found, try to use the account ID from URL
-	accountID := strings.TrimPrefix(r.URL.Path, "/account/")
-
-	// Process the account update
-	h.processAccountUpdate(w, r, jwk, accountID, payload)
-}
-
-// processAccountUpdate handles the actual account update logic
-func (h *HandlerGroup) processAccountUpdate(w http.ResponseWriter, r *http.Request, jwk map[string]interface{}, accountID string, payload map[string]interface{}) {
-	var account *acme.Account
-	var exists bool
-
-	if jwk != nil {
-		// Find account by JWK
-		account, exists = h.Service.GetAccountByJWK(jwk)
-	} else if accountID != "" {
-		// Use account ID from URL
-		var err error
-		account, err = h.Service.GetAccountByID(accountID)
-		if err != nil {
-			exists = false
-		} else {
-			exists = true
-		}
-	}
-
-	// For other operations, we still need a valid account
-	if !exists {
+	account, err := h.Service.GetAccountByID(authAccountID)
+	if err != nil {
 		h.HandleError(w, r, http.StatusNotFound, "Account not found")
 		return
 	}
-	accountID = account.ID
 
-	// Update account
-	updatedAccount, err := h.Service.UpdateAccount(accountID, payload)
-	if err != nil {
-		h.HandleError(w, r, http.StatusNotFound, err.Error())
+	if h.Debug {
+		log.Printf("[INFO] Account update request received from %s for account %s", r.RemoteAddr, authAccountID)
+	}
+
+	// Extract the payload. An empty payload is a POST-as-GET and returns the
+	// account representation without modifying it.
+	payload, _ := jws["payload"].(map[string]interface{})
+	if len(payload) == 0 {
+		h.respondWithAccount(w, r, account)
 		return
 	}
-	account = updatedAccount
 
-	// Get base URL for constructing orders URL
+	updatedAccount, err := h.Service.UpdateAccount(authAccountID, payload)
+	if err != nil {
+		h.HandleError(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	h.respondWithAccount(w, r, updatedAccount)
+}
+
+// respondWithAccount writes the ACME account representation for an account.
+func (h *HandlerGroup) respondWithAccount(w http.ResponseWriter, r *http.Request, account *acme.Account) {
 	baseURL := h.GetBaseURL(r)
-
-	// No need to set Location header here since it's already handled in previous code paths
-
-	// Convert account to a map for proper JSON serialization
 	accountMap := map[string]interface{}{
 		"id":         account.ID,
 		"contact":    account.Contact,
@@ -153,11 +78,7 @@ func (h *HandlerGroup) processAccountUpdate(w http.ResponseWriter, r *http.Reque
 		"orders":     fmt.Sprintf("%s/account/%s/orders", baseURL, account.ID),
 		"created_at": account.CreatedAt,
 	}
-
-	// Note: According to RFC 8555 Section 7.3.2, the key field should NOT be returned
-	// in account update responses. It is only returned in the initial account creation response.
-
-	// Return updated account details
+	// Note: RFC 8555 Section 7.3.2 - the "key" field is only returned on creation.
 	h.RespondWithJSON(w, r, http.StatusOK, accountMap)
 }
 

@@ -33,6 +33,18 @@ func (h *HandlerGroup) HandleCertificate(w http.ResponseWriter, r *http.Request)
 		log.Printf("[DEBUG] Certificate ID: %s", certificateID)
 	}
 
+	// Authenticate the request (POST-as-GET, RFC 8555 Section 7.4.2).
+	jws, err := h.ParseJWSRequest(r)
+	if err != nil {
+		h.HandleError(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
+	accountID, err := h.GetAccountIDFromJWS(jws)
+	if err != nil {
+		h.HandleError(w, r, http.StatusUnauthorized, err.Error())
+		return
+	}
+
 	// Get certificate from database
 	certificate, err := h.Service.GetCertificateByID(certificateID)
 	if err != nil {
@@ -41,6 +53,17 @@ func (h *HandlerGroup) HandleCertificate(w http.ResponseWriter, r *http.Request)
 		} else {
 			h.HandleError(w, r, http.StatusInternalServerError, "Failed to retrieve certificate")
 		}
+		return
+	}
+
+	// Verify that the authenticated account owns the order that produced this certificate.
+	order, err := h.Service.GetOrderByID(certificate.OrderID)
+	if err != nil {
+		h.HandleError(w, r, http.StatusNotFound, "Order not found")
+		return
+	}
+	if order.AccountID != accountID {
+		h.HandleError(w, r, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
 
@@ -64,10 +87,10 @@ func (h *HandlerGroup) HandleCertificate(w http.ResponseWriter, r *http.Request)
 	nonce := h.Service.NewNonce()
 	// Set Replay-Nonce header
 	w.Header().Set("Replay-Nonce", nonce)
-	
+
 	// Set Content-Type header for PEM certificate chain (ACME standard)
 	w.Header().Set("Content-Type", "application/pem-certificate-chain")
-	
+
 	// Return certificate data
 	w.Write(certificate.CertificatePEM)
 }

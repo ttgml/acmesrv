@@ -52,10 +52,26 @@ func (h *HandlerGroup) HandleChallenge(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Extract account ID from JWS (but don't use it as ValidateChallenge doesn't need it)
-	_, err = h.GetAccountIDFromJWS(jws)
+	// Authenticate the request and verify ownership before starting validation.
+	accountID, err := h.GetAccountIDFromJWS(jws)
 	if err != nil {
 		h.HandleError(w, r, http.StatusUnauthorized, err.Error())
+		return
+	}
+
+	pendingChallenge, err := h.Service.GetChallengeByID(challengeID)
+	if err != nil {
+		h.HandleError(w, r, http.StatusNotFound, "Challenge not found")
+		return
+	}
+
+	order, err := h.Service.GetOrderByID(pendingChallenge.OrderID)
+	if err != nil {
+		h.HandleError(w, r, http.StatusNotFound, "Order not found")
+		return
+	}
+	if order.AccountID != accountID {
+		h.HandleError(w, r, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
 

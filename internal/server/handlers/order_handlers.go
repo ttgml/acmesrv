@@ -87,8 +87,12 @@ func (h *HandlerGroup) HandleNewOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Optional order validity window (RFC 8555 Section 7.4)
+	notBefore, _ := payload["notBefore"].(string)
+	notAfter, _ := payload["notAfter"].(string)
+
 	// Create new order
-	order, err := h.Service.NewOrder(accountID, identifiers, "", "")
+	order, err := h.Service.NewOrder(accountID, identifiers, notBefore, notAfter)
 	if err != nil {
 		h.HandleError(w, r, http.StatusBadRequest, err.Error())
 		return

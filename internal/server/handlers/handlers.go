@@ -1,8 +1,6 @@
 package handlers
 
 import (
-	"sync"
-
 	"acmesrv/internal/acme"
 )
 
@@ -14,6 +12,7 @@ type Service interface {
 	GetAccountByJWK(jwk map[string]interface{}) (*acme.Account, bool)
 	GetAccountByID(id string) (*acme.Account, error)
 	GetOrderByID(id string) (*acme.Order, error)
+	GetOrdersByAccountID(accountID string) ([]*acme.Order, error)
 	GetCertificateByID(id string) (*acme.Certificate, error)
 	GetCertificateBySerialNumber(serialNumber string) (*acme.Certificate, error)
 	NewAccount(jwk map[string]interface{}, contact []string, termsAgreed bool) (*acme.Account, error)
@@ -22,6 +21,7 @@ type Service interface {
 	GenerateAccountID(jwk map[string]interface{}) (string, error)
 	NewOrder(accountID string, identifiers []acme.Identifier, notBefore, notAfter string) (*acme.Order, error)
 	CreateChallenge(orderID, challengeType string, identifierIndex int) (*acme.Challenge, error)
+	GetChallengeByID(id string) (*acme.Challenge, error)
 	GetChallengeByToken(token string) (*acme.Challenge, error)
 	ValidateChallenge(challengeID string) (*acme.Challenge, error)
 	GetChallengesByOrderID(orderID string) ([]*acme.Challenge, error)
@@ -40,24 +40,16 @@ type Service interface {
 
 // HandlerGroup represents a group of ACME handlers
 type HandlerGroup struct {
-	Service  Service
-	Debug    bool
-	jwsCache map[string]map[string]interface{}
-	cacheMu  sync.RWMutex
+	Service    Service
+	Debug      bool
+	TrustProxy bool // trust X-Forwarded-* headers (only when behind a trusted proxy)
 }
 
 // NewHandlerGroup creates a new handler group
-func NewHandlerGroup(service Service, debug bool) *HandlerGroup {
+func NewHandlerGroup(service Service, debug bool, trustProxy bool) *HandlerGroup {
 	return &HandlerGroup{
-		Service:  service,
-		Debug:    debug,
-		jwsCache: make(map[string]map[string]interface{}),
+		Service:    service,
+		Debug:      debug,
+		TrustProxy: trustProxy,
 	}
-}
-
-// ClearJWSCache clears the JWS cache to prevent memory leaks
-func (h *HandlerGroup) ClearJWSCache() {
-	h.cacheMu.Lock()
-	defer h.cacheMu.Unlock()
-	h.jwsCache = make(map[string]map[string]interface{})
 }

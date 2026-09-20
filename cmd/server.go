@@ -91,7 +91,7 @@ and issues certificates using the specified CA certificate and private key.`,
 		acmeService.StartCleanupRoutine()
 
 		// Initialize HTTP server
-		handler := server.NewHandler(acmeService, debug, cors)
+		handler := server.NewHandler(acmeService, debug, cors, trustProxy)
 
 		// If debug mode is enabled, log it
 		if debug {
@@ -101,6 +101,11 @@ and issues certificates using the specified CA certificate and private key.`,
 		// If CORS is enabled, log it
 		if cors {
 			log.Println("CORS is enabled")
+		}
+
+		// If proxy header trust is enabled, log it
+		if trustProxy {
+			log.Println("Trusting X-Forwarded-* headers from a reverse proxy")
 		}
 
 		// Log rate limit configuration
@@ -122,7 +127,14 @@ and issues certificates using the specified CA certificate and private key.`,
 			log.Printf("DNS-01 validation is skipped\n")
 		}
 
-		// Listen and serve
+		// Listen and serve (HTTPS when a TLS certificate/key pair is configured)
+		if tlsCertPath != "" && tlsKeyPath != "" {
+			log.Printf("TLS enabled using certificate %s\n", tlsCertPath)
+			if err := http.ListenAndServeTLS(addr, tlsCertPath, tlsKeyPath, handler); err != nil {
+				log.Fatalf("Server error: %v", err)
+			}
+			return
+		}
 		if err := http.ListenAndServe(addr, handler); err != nil {
 			log.Fatalf("Server error: %v", err)
 		}

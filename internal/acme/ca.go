@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha1"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -90,22 +91,57 @@ func (ca *CA) SetCRLURL(url string) {
 	ca.CRLURL = url
 }
 
-// IssueCertificate issues a new certificate based on the given CSR
-func (ca *CA) IssueCertificate(csr *x509.CertificateRequest, validityDays int) ([]byte, error) {
+// IssueCertificate issues a new certificate based on the given CSR. The optional
+// notBefore/notAfter values (RFC3339) request a specific validity window; they are
+// clamped to the CA certificate's own validity.
+func (ca *CA) IssueCertificate(csr *x509.CertificateRequest, validityDays int, notBefore, notAfter string) ([]byte, error) {
 	// Generate random serial number
 	serialNumber, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate serial number: %v", err)
 	}
 
+	now := time.Now()
+	nb := now
+	na := now.AddDate(0, 0, validityDays)
+
+	if notBefore != "" {
+		if t, err := time.Parse(time.RFC3339, notBefore); err == nil {
+			nb = t
+		}
+	}
+	if notAfter != "" {
+		if t, err := time.Parse(time.RFC3339, notAfter); err == nil {
+			na = t
+		}
+	}
+	if !na.After(nb) {
+		na = nb.AddDate(0, 0, validityDays)
+	}
+	// Never issue beyond the CA certificate's own validity.
+	if ca.Certificate.NotAfter.Before(na) {
+		na = ca.Certificate.NotAfter
+	}
+
+	// Subject Key Identifier = SHA-1 of the DER-encoded public key (RFC 5280 4.2.1.2).
+	pubDER, err := x509.MarshalPKIXPublicKey(csr.PublicKey)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal public key: %v", err)
+	}
+	ski := sha1.Sum(pubDER)
+
 	// Create certificate template
 	cert := &x509.Certificate{
-		SerialNumber: serialNumber,
-		Subject:      csr.Subject,
-		NotBefore:    time.Now(),
-		NotAfter:     time.Now().AddDate(0, 0, validityDays),
-		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+		SerialNumber:          serialNumber,
+		Subject:               csr.Subject,
+		NotBefore:             nb,
+		NotAfter:              na,
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  false,
+		SubjectKeyId:          ski[:],
+		AuthorityKeyId:        ca.Certificate.SubjectKeyId,
 	}
 
 	// Copy SANs from CSR

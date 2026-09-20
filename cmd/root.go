@@ -18,6 +18,9 @@ var (
 	debug            bool
 	certValidityDays int
 	cors             bool
+	trustProxy       bool
+	tlsCertPath      string
+	tlsKeyPath       string
 	// Rate limiting
 	rateLimitEnabled bool
 	rateLimitRPS     float64
@@ -79,6 +82,9 @@ func init() {
 	rootCmd.PersistentFlags().BoolVar(&debug, "debug", false, "Enable debug logging")
 	rootCmd.PersistentFlags().IntVar(&certValidityDays, "days", DefaultCertValidityDays, "Certificate validity period in days")
 	rootCmd.PersistentFlags().BoolVar(&cors, "cors", false, "Enable CORS headers for cross-origin requests")
+	rootCmd.PersistentFlags().BoolVar(&trustProxy, "trust-proxy", false, "Trust X-Forwarded-* headers from a reverse proxy")
+	rootCmd.PersistentFlags().StringVar(&tlsCertPath, "tls-cert", "", "Path to TLS certificate (enables HTTPS together with --tls-key)")
+	rootCmd.PersistentFlags().StringVar(&tlsKeyPath, "tls-key", "", "Path to TLS private key (enables HTTPS together with --tls-cert)")
 
 	// Rate limiting flags
 	rootCmd.PersistentFlags().BoolVar(&rateLimitEnabled, "rate-limit", true, "Enable rate limiting")
@@ -100,6 +106,9 @@ func init() {
 	viper.BindPFlag("debug", rootCmd.PersistentFlags().Lookup("debug"))
 	viper.BindPFlag("certValidityDays", rootCmd.PersistentFlags().Lookup("days"))
 	viper.BindPFlag("cors", rootCmd.PersistentFlags().Lookup("cors"))
+	viper.BindPFlag("trustProxy", rootCmd.PersistentFlags().Lookup("trust-proxy"))
+	viper.BindPFlag("tlsCert", rootCmd.PersistentFlags().Lookup("tls-cert"))
+	viper.BindPFlag("tlsKey", rootCmd.PersistentFlags().Lookup("tls-key"))
 	viper.BindPFlag("rateLimitEnabled", rootCmd.PersistentFlags().Lookup("rate-limit"))
 	viper.BindPFlag("rateLimitRPS", rootCmd.PersistentFlags().Lookup("rate-limit-rps"))
 	viper.BindPFlag("rateLimitBurst", rootCmd.PersistentFlags().Lookup("rate-limit-burst"))

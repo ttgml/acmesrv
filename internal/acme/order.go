@@ -117,12 +117,8 @@ func (s *Service) FinalizeOrder(orderID string, csr []byte) (string, error) {
 		return "", errors.New("order is not ready")
 	}
 
-	// Update order status to processing (per RFC 8555 Section 7.4)
-	if err := s.UpdateOrderStatus(orderID, "processing"); err != nil {
-		return "", fmt.Errorf("failed to update order status to processing: %v", err)
-	}
-
-	// Parse CSR
+	// Parse and validate the CSR BEFORE mutating the order status, so an invalid
+	// CSR does not leave the order permanently stuck in "processing".
 	x509csr, err := x509.ParseCertificateRequest(csr)
 	if err != nil {
 		return "", errors.New("invalid CSR: " + err.Error())
@@ -138,9 +134,16 @@ func (s *Service) FinalizeOrder(orderID string, csr []byte) (string, error) {
 		return "", fmt.Errorf("CSR validation failed: %v", err)
 	}
 
+	// Update order status to processing (per RFC 8555 Section 7.4)
+	if err := s.UpdateOrderStatus(orderID, "processing"); err != nil {
+		return "", fmt.Errorf("failed to update order status to processing: %v", err)
+	}
+
 	// Issue certificate
-	certPEM, err := s.ca.IssueCertificate(x509csr, s.certValidityDays)
+	certPEM, err := s.ca.IssueCertificate(x509csr, s.certValidityDays, order.NotBefore, order.NotAfter)
 	if err != nil {
+		// Revert to "ready" so the client can retry finalization.
+		_ = s.UpdateOrderStatus(orderID, "ready")
 		return "", err
 	}
 
@@ -166,6 +169,7 @@ func (s *Service) FinalizeOrder(orderID string, csr []byte) (string, error) {
 	}
 
 	if err := s.db.SaveCertificate(certificate); err != nil {
+		_ = s.UpdateOrderStatus(orderID, "ready")
 		return "", fmt.Errorf("failed to save certificate to database: %v", err)
 	}
 
@@ -202,13 +206,18 @@ func (s *Service) GetOrderByID(id string) (*Order, error) {
 	return order, nil
 }
 
+// GetOrdersByAccountID returns all orders belonging to an account
+func (s *Service) GetOrdersByAccountID(accountID string) ([]*Order, error) {
+	return s.db.GetOrdersByAccountID(accountID)
+}
+
 // isValidOrderStatusTransition validates if a status transition is allowed
 func isValidOrderStatusTransition(fromStatus, toStatus string) bool {
 	// Define allowed transitions
 	allowedTransitions := map[string][]string{
 		"pending":    {"ready", "invalid"},
 		"ready":      {"processing", "invalid"},
-		"processing": {"valid", "invalid"},
+		"processing": {"valid", "invalid", "ready"},
 		"valid":      {}, // Terminal state
 		"invalid":    {}, // Terminal state
 	}

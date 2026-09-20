@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -16,8 +17,8 @@ type Handler struct {
 }
 
 // NewHandler creates a new HTTP handler
-func NewHandler(service handlers.Service, debug bool, cors bool) *Handler {
-	handlersGroup := handlers.NewHandlerGroup(service, debug)
+func NewHandler(service handlers.Service, debug bool, cors bool, trustProxy bool) *Handler {
+	handlersGroup := handlers.NewHandlerGroup(service, debug, trustProxy)
 	h := &Handler{
 		handlers: handlersGroup,
 		mux:      http.NewServeMux(),
@@ -145,9 +146,17 @@ func (h *Handler) handleAccountOrders(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get orders for this account
-	// Note: This requires adding a method to the Service interface to get orders by account ID
-	// For now, we'll return an empty list
-	orders := []string{}
+	ordersList, err := h.handlers.Service.GetOrdersByAccountID(accountID)
+	if err != nil {
+		h.handlers.HandleError(w, r, http.StatusInternalServerError, "Failed to get orders")
+		return
+	}
+
+	baseURL := h.handlers.GetBaseURL(r)
+	orders := make([]string, 0, len(ordersList))
+	for _, order := range ordersList {
+		orders = append(orders, fmt.Sprintf("%s/order/%s", baseURL, order.ID))
+	}
 
 	// Generate new nonce
 	nonce := h.handlers.Service.NewNonce()
