@@ -1,0 +1,110 @@
+name: acmesrv-e2e
+
+# End-to-end test: one local ACME server + three real ACME clients
+#   * Caddy    (built-in ACME client)
+#   * Traefik  (built-in ACME client / lego)
+#   * nginx    (built-in ngx_http_acme_module, nginx >= 1.29)
+#
+# Caddy and lego refuse plain-HTTP ACME endpoints for non-internal CAs, and the
+# nginx module verifies the server certificate, so the ACME server is served
+# over HTTPS with a certificate signed by the test CA (see gen-certs.sh). Every
+# client is told to trust that CA.
+#
+# The ACME server runs with --skip-http01/--skip-dns01 because its HTTP-01
+# validator refuses to talk to private/loopback addresses (SSRF protection),
+# which is exactly what a local Docker network is. Everything else in the
+# ACME flow (directory, nonce, account, order, authz, challenge, finalize,
+# certificate download) is exercised for real.
+
+services:
+  acme:
+    image: acmesrv:test
+    container_name: e2e-acme
+    command:
+      - server
+      - --ca
+      - /app/certs/ca.pem
+      - --key
+      - /app/certs/ca.key
+      - --tls-cert
+      - /app/certs/acme-server.pem
+      - --tls-key
+      - /app/certs/acme-server.key
+      - --db-path
+      - /app/data/acme.db
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8443"
+      - --days
+      - "90"
+      - --skip-http01
+      - --skip-dns01
+      - --debug
+    volumes:
+      - acmedata:/app/data
+      - ./certs:/app/certs:ro
+    ports:
+      - "18080:8443"
+    networks: [acme-net]
+
+  caddy:
+    image: caddy:2
+    container_name: e2e-caddy
+    depends_on: [acme]
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./certs/ca.pem:/certs/ca.pem:ro
+      - caddydata:/data
+      - caddyconfig:/config
+    ports:
+      - "18443:443"
+      - "18081:80"
+    networks: [acme-net]
+
+  traefik:
+    image: traefik:v2.11
+    container_name: e2e-traefik
+    depends_on: [acme]
+    environment:
+      # Go's crypto/x509 honours SSL_CERT_FILE for the system root pool, which
+      # is what lego (Traefik's ACME client) uses to talk to our HTTPS endpoint.
+      SSL_CERT_FILE: /certs/ca.pem
+    volumes:
+      - ./traefik/traefik.yml:/etc/traefik/traefik.yml:ro
+      - ./traefik/dynamic.yml:/etc/traefik/dynamic.yml:ro
+      - ./certs/ca.pem:/certs/ca.pem:ro
+      - traefikdata:/data
+    ports:
+      - "19443:443"
+      - "19081:80"
+    networks: [acme-net]
+
+  whoami:
+    image: traefik/whoami:v1.10
+    container_name: e2e-whoami
+    networks: [acme-net]
+
+  nginx:
+    image: nginx:alpine
+    container_name: e2e-nginx
+    depends_on: [acme]
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./certs/ca.pem:/certs/ca.pem:ro
+      - nginxacme:/var/cache/nginx/acme
+    ports:
+      - "20443:443"
+      - "20080:80"
+    networks: [acme-net]
+
+networks:
+  acme-net:
+    driver: bridge
+
+volumes:
+  acmedata:
+  caddydata:
+  caddyconfig:
+  traefikdata:
+  nginxacme:

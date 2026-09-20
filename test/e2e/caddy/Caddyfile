@@ -1,0 +1,14 @@
+{
+	# Point Caddy's built-in ACME client at our local ACME server (HTTPS is
+	# required by Caddy for external CAs) and trust the test CA that signs
+	# the server's TLS certificate.
+	acme_ca https://acme:8443/directory
+	acme_ca_root /certs/ca.pem
+	email admin@caddy.test
+	# Uncomment to see the full ACME exchange in the logs:
+	# debug
+}
+
+caddy.test {
+	respond "Hello from Caddy - certificate issued by acmesrv" 200
+}

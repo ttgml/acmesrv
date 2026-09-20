@@ -1,0 +1,15 @@
+http:
+  routers:
+    traefik-test:
+      rule: "Host(`traefik.test`)"
+      entryPoints:
+        - websecure
+      service: noop
+      tls:
+        certResolver: acme
+
+  services:
+    noop:
+      loadBalancer:
+        servers:
+          - url: "http://whoami:80"

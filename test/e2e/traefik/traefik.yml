@@ -1,0 +1,22 @@
+log:
+  level: INFO
+
+entryPoints:
+  web:
+    address: ":80"
+  websecure:
+    address: ":443"
+
+providers:
+  file:
+    filename: /etc/traefik/dynamic.yml
+    watch: true
+
+certificatesResolvers:
+  acme:
+    acme:
+      email: admin@traefik.test
+      storage: /data/acme.json
+      caServer: "https://acme:8443/directory"
+      httpChallenge:
+        entryPoint: web
