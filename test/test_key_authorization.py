@@ -56,13 +56,11 @@ def test_key_authorization_calculation():
     
     # 创建账户
     print("\n1️⃣ 创建账户...")
-    account_response = create_account(private_key, n_b64, e_b64)
-    if not account_response:
+    account_data, account_url = create_account(private_key, n_b64, e_b64)
+    if not account_data or not account_url:
         print("❌ 创建账户失败")
         return False
-    
-    account_data = account_response.json()
-    account_url = account_response.headers.get('Location')
+
     print(f"✅ 账户创建成功: {account_url}")
     
     # 创建订单
@@ -71,12 +69,11 @@ def test_key_authorization_calculation():
         {"type": "dns", "value": "test.example.com"}
     ]
     
-    order_data = create_order(private_key, account_url, identifiers)
+    order_data, order_url = create_order(private_key, account_url, identifiers)
     if not order_data:
         print("❌ 创建订单失败")
         return False
-    
-    order_url = f"{DEFAULT_BASE_URL}/order/{order_data.get('id')}"
+
     print(f"✅ 订单创建成功: {order_url}")
     
     # 获取授权和挑战信息

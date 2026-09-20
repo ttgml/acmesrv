@@ -156,7 +156,7 @@ def test_invalid_domain_boundaries():
         ".test.com",  # 头部点号
         "test.-com.com",  # 标签以连字符开始
         "test.com-.com",  # 标签以连字符结束
-        "test.com",  # 空格
+        "test .com",  # 空格
         "test@.com",  # @符号
         "test#.com",  # #符号
         "test$.com",  # $符号
@@ -205,8 +205,7 @@ def test_invalid_domain_boundaries():
         "test." + "a" * 64 + ".com",  # 超长标签
         "-test.com",  # 标签以连字符开始
         "test-.com",  # 标签以连字符结束
-        "test.a",  # TLD太短
-        "test.ab",  # TLD太短
+        "test.a",  # TLD太短 (单字符)
         "test.12345",  # TLD全数字
         "test.123abc123",  # TLD全数字
         "test.xn--",  # 不完整punycode TLD

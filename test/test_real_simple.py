@@ -20,7 +20,7 @@ def test_real_new_account():
     
     try:
         # 生成密钥对
-        private_key, public_key, n_b64, e_b64 = generate_keypair()
+        private_key, n_b64, e_b64 = generate_keypair()
         print(f"✅ 密钥对生成完成")
         print(f"   n (前20字符): {n_b64[:20]}...")
         print(f"   e: {e_b64}")
