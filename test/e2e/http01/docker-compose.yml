@@ -1,0 +1,97 @@
+name: acmesrv-http01
+
+# Exercises the ACME server's *real* HTTP-01 validation (no --skip-http01).
+#
+# Problem: the server's validateChallengeHost refuses to fetch a challenge from
+# private/loopback addresses, and a local Docker network is private.
+#
+# Trick used here (production code untouched):
+#   * The ACME server maps `real.test` to the public-looking IP 203.0.113.10
+#     via extra_hosts, so validateChallengeHost's LookupIP passes.
+#   * The server is given HTTP_PROXY=http://proxy:3128, so the actual challenge
+#     fetch is sent to the small proxy, which relays it to the Caddy container
+#     (reachable on the Docker network under the alias `real.test`).
+#   * Caddy answers the HTTP-01 challenge on port 80 like any normal client.
+#
+# The ACME server log then shows:
+#   "Performing HTTP-01 validation attempt for challenge ..."
+#   "HTTP-01 validation completed successfully for challenge ..."
+
+services:
+  acme:
+    image: acmesrv:test
+    container_name: http01-acme
+    command:
+      - server
+      - --ca
+      - /app/certs/ca.pem
+      - --key
+      - /app/certs/ca.key
+      - --tls-cert
+      - /app/certs/acme-server.pem
+      - --tls-key
+      - /app/certs/acme-server.key
+      - --db-path
+      - /app/data/acme.db
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8443"
+      - --days
+      - "90"
+      - --debug
+    environment:
+      # Route outbound HTTP (the challenge fetch) through the relay proxy.
+      HTTP_PROXY: http://proxy:3128
+    extra_hosts:
+      # Public-looking addresses so the SSRF guard accepts the challenge hosts.
+      # real.test is served by Caddy; fail.test is intentionally never served,
+      # so it can be used for a negative test.
+      - "real.test:203.0.113.10"
+      - "fail.test:203.0.113.11"
+    volumes:
+      - acmedata:/app/data
+      - ../certs:/app/certs:ro
+    ports:
+      - "18090:8443"
+    networks: [http01-net]
+
+  proxy:
+    image: python:3-alpine
+    container_name: http01-proxy
+    command: ["python", "/proxy.py"]
+    volumes:
+      - ./proxy/proxy.py:/proxy.py:ro
+    networks: [http01-net]
+
+  # Returns a wrong challenge body for fail.test (negative test).
+  wrong:
+    image: nginx:alpine
+    container_name: http01-wrong
+    volumes:
+      - ./wrong/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    networks: [http01-net]
+
+  caddy:
+    image: caddy:2
+    container_name: http01-caddy
+    depends_on: [acme]
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ../certs/ca.pem:/certs/ca.pem:ro
+      - caddydata:/data
+    networks:
+      http01-net:
+        # Docker DNS name the relay proxy connects to.
+        aliases: [real.test]
+    ports:
+      - "18453:443"
+      - "18083:80"
+
+networks:
+  http01-net:
+    driver: bridge
+
+volumes:
+  acmedata:
+  caddydata:

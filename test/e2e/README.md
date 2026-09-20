@@ -12,6 +12,26 @@ built-in ACME client.
 
 The ACME directory is published on <https://localhost:18080/directory>.
 
+There is also a separate real-validation test in `http01/`, see below.
+
+## Real HTTP-01 (no `--skip-http01`)
+
+`http01/` exercises the server's **real** HTTP-01 validation. Because
+`validateChallengeHost` refuses private/loopback addresses, it uses a small
+relay: the ACME server maps the challenge domain to a public-looking IP (so the
+SSRF guard is satisfied) and fetches the challenge through an `HTTP_PROXY` that
+relays to the actual responder container. Production code is untouched.
+
+```bash
+cd http01
+./run.sh        # Caddy obtains a cert via real HTTP-01 (positive)
+./negative.sh   # fail.test is answered with a wrong body -> rejected
+```
+
+The server log proves the difference: `http01/` shows
+`Performing HTTP-01 validation attempt` / `completed successfully` (and
+`key authorization mismatch` for the negative case).
+
 ## Usage
 
 ```bash

@@ -1,0 +1,10 @@
+{
+	acme_ca https://acme:8443/directory
+	acme_ca_root /certs/ca.pem
+	email admin@real.test
+	debug
+}
+
+real.test {
+	respond "Hello from Caddy - certificate obtained via real HTTP-01 validation" 200
+}
